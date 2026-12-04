@@ -125,12 +125,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
   final Handler ui = new Handler(Looper.getMainLooper());
   boolean surfaceReady = false;
 
-  Long shutterNs = null; Integer iso = null; int ev = 0; Integer wbK = null; int tint = 0; Float focus = null; float zoom = 1f;
+  Long shutterNs = null; Integer iso = null; int ev = 0; Integer wbK = null; int tint = 0; Float focus = null; float zoom = 1f; Float irisN = null;
   boolean aeLock = false, awbLock = false, torch = false;
   volatile Long lastExp = null; volatile Integer lastIso = null; volatile Float lastFocus = null;
   volatile long refExp = 0; volatile int refIso = 0;
   Range<Long> expRange; Range<Integer> isoRange; Range<Integer> evRange; Rational evStep; float minFocus = 0f;
-  Range<Float> zoomRange; boolean manualSensor = false; float fNumber = 0f; float focalEq = 0f;
+  Range<Float> zoomRange; boolean manualSensor = false; float fNumber = 0f; float[] apertures = null; float focalEq = 0f;
   List<Range<Integer>> fpsRanges = new ArrayList<>();
   final ArrayList<String[]> lenses = new ArrayList<>();
 
@@ -350,6 +350,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
       minFocus = mf == null ? 0f : mf;
       float[] ap = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_APERTURES);
       fNumber = ap != null && ap.length > 0 ? ap[0] : 0f;
+      apertures = ap; irisN = null;
       focalEq = equivFocal(c);
       Range<Integer>[] fr = c.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
       fpsRanges = fr == null ? new ArrayList<>() : Arrays.asList(fr);
@@ -396,6 +397,14 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
     final Long sh = shutterNs; final Integer is = iso; final Float fo = focus; final Integer wk = wbK;
     final int e = ev, f = fps();
     final boolean manual = manualSensor && (sh != null || is != null);
+    final Float ir = irisN; final boolean realIris = hasRealIris();
+    // Íris: lente com abertura variável usa a abertura real; lente fixa usa íris virtual (controla a luz como uma íris de verdade).
+    final double irisMul = (ir != null && !realIris && fNumber > 0) ? Math.pow(fNumber / ir, 2) : 1.0;
+    final double evSt = evStep != null ? evStep.doubleValue() : 1.0 / 3;
+    int comp = e;
+    if (irisMul != 1.0) comp = e + (int) Math.round(Math.log(irisMul) / Math.log(2) / evSt);
+    if (evRange != null) comp = Math.max(evRange.getLower(), Math.min(evRange.getUpper(), comp));
+    final int aeComp = comp;
     final long frame = 1_000_000_000L / Math.max(1, f);
     final boolean lockAe = aeLock, lockAwb = awbLock || (recording && pb("wblock", true));
     final int nr = pi("nr", 2), edge = pi("edge", 1), stab = pi("stab", 2), flick = pi("flicker", 0);
@@ -410,7 +419,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
           long rE = refExp > 0 ? refExp : (lastExp != null ? lastExp : frame / 2);
           int rI = refIso > 0 ? refIso : (lastIso != null ? lastIso : 400);
           double evMul = Math.pow(2, e * (evStep != null ? evStep.doubleValue() : 1.0 / 3));
-          double target = (double) rE * rI * evMul;
+          double target = (double) rE * rI * evMul * irisMul;
           long maxExp = frame; if (expRange != null) maxExp = Math.min(maxExp, expRange.getUpper());
           long minExp = expRange != null ? expRange.getLower() : 10_000L;
           int minIso = isoRange != null ? isoRange.getLower() : 50, maxIso = isoRange != null ? isoRange.getUpper() : 3200;
@@ -425,10 +434,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
           bld.set(CaptureRequest.SENSOR_FRAME_DURATION, frame);
         } else {
           bld.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON);
-          bld.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, e);
+          bld.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, aeComp);
           bld.set(CaptureRequest.CONTROL_AE_LOCK, lockAe);
           if (fpsRange != null) bld.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fpsRange);
         }
+        if (realIris && ir != null) bld.set(CaptureRequest.LENS_APERTURE, ir);
         if (wk == null) bld.set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_AUTO);
         else bld.set(CaptureRequest.CONTROL_AWB_MODE, WB_PRESET_MODE[nearestPreset(wk)]);
         bld.set(CaptureRequest.CONTROL_AWB_LOCK, lockAwb && wk == null);
@@ -486,7 +496,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
     baseFilter.setTint(tint / 10f);
     baseFilter.setProfile(pi("profile", 0));
     baseFilter.setColorSpace(pi("cspace", 0));
-    baseFilter.setBlur(pf("blur", 0f));
+    // íris virtual: fechar a íris diminui o desfoque, como numa lente de verdade
+    float irisK = (irisN != null && fNumber > 0 && !hasRealIris()) ? Math.min(1f, fNumber / irisN) : 1f;
+    baseFilter.setBlur(pf("blur", 0f) * irisK);
     baseFilter.setFocusRadius(pf("blurRadius", 0.2f));
     baseFilter.setLook(0);
     baseFilter.setAmount(1f);
@@ -1083,7 +1095,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
       case "lens": return focalEq > 0 ? Math.round(focalEq * zoom) + "mm" : String.format(Locale.US, "%.1fx", zoom);
       case "fps": return String.valueOf(fps());
       case "shutter": return shutterText(shutterNs != null ? shutterNs : (lastExp != null ? lastExp : 1_000_000_000L / (2L * fps())));
-      case "iris": return fNumber > 0 ? String.format(Locale.US, "f%.1f", fNumber).replace('.', ',') : "—";
+      case "iris": { float n = irisN != null ? irisN : fNumber; return n > 0 ? String.format(Locale.US, "f%.1f", n).replace('.', ',') : "—"; }
       case "iso": return String.valueOf(iso != null ? iso : (lastIso != null ? lastIso : 0));
       case "wb": return wbK != null ? wbK + "K" : "AUTO";
       case "tint": return String.valueOf(tint);
@@ -1091,11 +1103,14 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
     }
   }
 
+  boolean hasRealIris() { return apertures != null && apertures.length > 1; }
+
   boolean paramAuto(String k) {
     switch (k) {
       case "shutter": return shutterNs == null;
       case "iso": return iso == null;
       case "wb": return wbK == null;
+      case "iris": return irisN == null;
       default: return false;
     }
   }
@@ -1111,7 +1126,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
       a.setVisibility(paramAuto(k) ? View.VISIBLE : View.GONE);
       boolean sel = k.equals(openPanel);
       cell.setBackground(sel ? round(Views.BLUE, 6) : null);
-      v.setTextColor("iris".equals(k) ? 0xFF9AA0AC : INK);
+      v.setTextColor(INK);
     }
     iEv.setBadge(ev == 0 ? "A" : evText());
     iAe.setBadge(aeLock ? "L" : "A");
@@ -1343,8 +1358,22 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
         content = box; break;
       }
       case "iris": {
-        toast(fNumber > 0 ? String.format(Locale.US, "A abertura desta lente é fixa (f/%.1f). Para desfocar o fundo use FOCO → Desfoque de fundo.", fNumber) : "Abertura fixa nesta lente.");
-        openPanel = null; return;
+        if (fNumber <= 0) { unsupported("íris"); return; }
+        LinearLayout box = new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL);
+        boolean real = hasRealIris();
+        TextView info = text(real ? "Abertura real da lente" : String.format(Locale.US, "Íris virtual · lente f/%.1f fixa: fechar a íris escurece a imagem como numa câmera", fNumber).replace('.', ','), 12, DIM);
+        info.setPadding(dp(16), dp(10), dp(16), dp(6));
+        box.addView(info);
+        LinearLayout row = presetRow(box);
+        java.util.List<Float> list = new java.util.ArrayList<>();
+        if (real) { for (float a : apertures) list.add(a); }
+        else { list.add(fNumber); for (float a : new float[]{2f, 2.8f, 4f, 5.6f, 8f, 11f, 16f}) if (a > fNumber + 0.05f) list.add(a); }
+        for (final Float a : list) {
+          boolean on = irisN != null ? Math.abs(irisN - a) < 0.05f : false;
+          addPreset(row, String.format(Locale.US, "f/%.1f", a).replace('.', ','), on, () -> { irisN = a; applyManual(); updateParams(); showPanel("iris"); });
+        }
+        addAuto(row, irisN == null, () -> { irisN = null; applyManual(); updateParams(); showPanel("iris"); });
+        content = box; break;
       }
       case "lens": content = lensPanel(); break;
       case "focus": content = focusPanel(); break;
@@ -1418,7 +1447,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
     addPreset(row, "AF", focus == null, () -> { focus = null; applyManual(); showPanel("focus"); });
     if (minFocus > 0) addPreset(row, "MF", focus != null, () -> { focus = lastFocus != null ? lastFocus : minFocus / 4; applyManual(); showPanel("focus"); });
     chipsOf(row).addView(text("   Desfoque de fundo:  ", 12, DIM));
-    String[] names = {"Off", "Leve", "Médio", "Forte", "Máx"};
+    String[] names = {"Off", "f/4", "f/2.8", "f/1.8", "f/1.2"};
     float[] vals = {0f, 0.3f, 0.55f, 0.8f, 1f};
     float curB = pf("blur", 0f);
     for (int i = 0; i < names.length; i++) {
