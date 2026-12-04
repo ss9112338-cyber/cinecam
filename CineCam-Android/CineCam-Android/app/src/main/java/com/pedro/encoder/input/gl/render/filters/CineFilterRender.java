@@ -10,8 +10,9 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 
 /**
- * Filtro do CineCam: looks de cor prontos + LUT 3D (.cube) com intensidade.
- * Fica no mesmo pacote dos filtros do RootEncoder para usar os campos internos de BaseFilterRender.
+ * Filtro principal do JDCamera (vai para a gravação e para a live):
+ * balanço de branco fino, tom (verde/magenta), perfil de cor, looks prontos,
+ * LUT 3D (.cube) com intensidade e desfoque de fundo cinematográfico (simulado, com ponto de foco).
  */
 public class CineFilterRender extends BaseFilterRender {
 
@@ -34,14 +35,46 @@ public class CineFilterRender extends BaseFilterRender {
       "uniform float uLutN;\n" +
       "uniform float uLook;\n" +
       "uniform float uAmt;\n" +
+      "uniform float uTint;\n" +
+      "uniform float uProfile;\n" +
+      "uniform float uBlur;\n" +
+      "uniform vec2 uFocus;\n" +
+      "uniform float uRadius;\n" +
+      "uniform vec2 uTexel;\n" +
+      "uniform vec3 uWB;\n" +
       "float lu(vec3 c){return dot(c,vec3(.2126,.7152,.0722));}\n" +
       "vec3 sat(vec3 c,float s){return mix(vec3(lu(c)),c,s);}\n" +
       "vec3 sc(vec3 c,float k){return mix(c,c*c*(3.-2.*c),k);}\n" +
       "vec3 lut(vec3 c){float n=uLutN;float b=c.b*(n-1.);float b0=floor(b);float b1=min(b0+1.,n-1.);float f=b-b0;" +
       "float r=c.r*(n-1.)+.5;float y=(c.g*(n-1.)+.5)/n;" +
       "vec3 a=texture2D(uLut,vec2((b0*n+r)/(n*n),y)).rgb;vec3 d=texture2D(uLut,vec2((b1*n+r)/(n*n),y)).rgb;return mix(a,d,f);}\n" +
+      "vec3 src(){\n" +
+      "  vec3 c=texture2D(uSampler,vTextureCoord).rgb;\n" +
+      "  if(uBlur<.01) return c;\n" +
+      "  vec2 d=vTextureCoord-uFocus; d.x*=uTexel.y/uTexel.x;\n" +
+      "  float m=smoothstep(uRadius,uRadius+.22,length(d));\n" +
+      "  if(m<.01) return c;\n" +
+      "  float rad=uBlur*m*14.;\n" +
+      "  vec3 acc=c; float wsum=1.;\n" +
+      "  for(int i=1;i<=24;i++){\n" +
+      "    float fi=float(i);\n" +
+      "    float ang=fi*2.39996;\n" +
+      "    float rr=sqrt(fi/24.)*rad;\n" +
+      "    vec2 o=vec2(cos(ang),sin(ang))*rr*uTexel;\n" +
+      "    vec3 s=texture2D(uSampler,vTextureCoord+o).rgb;\n" +
+      "    float w=1.+lu(s)*2.;\n" +
+      "    acc+=s*w; wsum+=w;\n" +
+      "  }\n" +
+      "  return acc/wsum;\n" +
+      "}\n" +
       "void main(){\n" +
-      "  vec3 c=texture2D(uSampler,vTextureCoord).rgb;vec3 o=c;float l=lu(c);\n" +
+      "  vec3 c=src();\n" +
+      "  c*=uWB;\n" +
+      "  c*=vec3(1.+uTint*.5,1.-uTint,1.+uTint*.5);\n" +
+      "  if(uProfile>.5&&uProfile<1.5){c=sat(.06+c*.9,.82);}\n" +
+      "  else if(uProfile>1.5){c=sat(sc(c,.2),1.18);}\n" +
+      "  c=clamp(c,0.,1.);\n" +
+      "  vec3 o=c;float l=lu(c);\n" +
       "  if(uLook>.5&&uLook<1.5){o=sat(sc(c,.35),.9);o+=vec3(-.03,.015,.05)*(1.-l)+vec3(.06,.02,-.05)*l;}\n" +
       "  else if(uLook>1.5&&uLook<2.5){o=sat(sc(c*.92+.04,.25)*vec3(1.06,1.,.9),.85);}\n" +
       "  else if(uLook>2.5&&uLook<3.5){o=vec3(lu(sc(c,.45)));}\n" +
@@ -49,7 +82,8 @@ public class CineFilterRender extends BaseFilterRender {
       "  else if(uLook>4.5&&uLook<5.5){o=sat(.12+c*.76,.7);}\n" +
       "  else if(uLook>5.5&&uLook<6.5){o=sat(sc(c,.3),1.35);}\n" +
       "  else if(uLook>6.5&&uLook<7.5){o=sc(mix(c,vec3(l),.5),.6);}\n" +
-      "  else if(uLook>99.){o=lut(clamp(c,0.,1.));}\n" +
+      "  else if(uLook>7.5&&uLook<8.5){o=sat(sc(c,.25),.95)*vec3(1.04,1.,.96);o+=vec3(.02,.0,-.02)*(1.-l);}\n" +
+      "  else if(uLook>99.){o=lut(c);}\n" +
       "  gl_FragColor=vec4(mix(c,clamp(o,0.,1.),uAmt),1.);\n" +
       "}\n";
 
@@ -61,23 +95,17 @@ public class CineFilterRender extends BaseFilterRender {
   };
 
   private int program = -1;
-  private int aPositionHandle = -1;
-  private int aTextureHandle = -1;
-  private int uMVPMatrixHandle = -1;
-  private int uSTMatrixHandle = -1;
-  private int uSamplerHandle = -1;
-  private int uLutHandle = -1;
-  private int uLutNHandle = -1;
-  private int uLookHandle = -1;
-  private int uAmtHandle = -1;
+  private int aPositionHandle = -1, aTextureHandle = -1, uMVPMatrixHandle = -1, uSTMatrixHandle = -1, uSamplerHandle = -1;
+  private int uLutHandle = -1, uLutNHandle = -1, uLookHandle = -1, uAmtHandle = -1, uTintHandle = -1, uProfileHandle = -1;
+  private int uBlurHandle = -1, uFocusHandle = -1, uRadiusHandle = -1, uTexelHandle = -1, uWBHandle = -1;
+  private volatile float wbR = 1f, wbG = 1f, wbB = 1f;
 
-  private volatile float look = 0f;
-  private volatile float amount = 1f;
+  private volatile float look = 0f, amount = 1f, tint = 0f, profile = 0f, blur = 0f, radius = 0.18f, focusX = 0.5f, focusY = 0.5f;
   private volatile byte[] pendingLut = null;
   private volatile int pendingN = 0;
+  private volatile boolean useLut = false;
   private int lutTex = -1;
   private int lutN = 2;
-  private volatile boolean useLut = false;
 
   public CineFilterRender() {
     squareVertex = ByteBuffer.allocateDirect(squareVertexDataFilter.length * FLOAT_SIZE_BYTES)
@@ -88,13 +116,26 @@ public class CineFilterRender extends BaseFilterRender {
     Matrix.setIdentityM(STMatrix, 0);
   }
 
-  /** 0 = natural, 1..7 = looks prontos. Desliga a LUT. */
+  /** 0 = natural, 1..8 = looks prontos. Desliga a LUT. */
   public void setLook(int index) { look = index; useLut = false; }
-
-  public void setAmount(float a) { amount = Math.max(0f, Math.min(1f, a)); }
+  public void setAmount(float a) { amount = clamp01(a); }
+  /** -1..1 (negativo = mais verde, positivo = mais magenta). */
+  public void setTint(float t) { tint = Math.max(-1f, Math.min(1f, t)) * 0.12f; }
+  /** 0 = natural, 1 = flat (para colorir), 2 = vivo. */
+  public void setProfile(int p) { profile = p; }
+  /** 0..1 intensidade do desfoque de fundo. */
+  public void setBlur(float b) { blur = clamp01(b); }
+  /** raio da área nítida, 0.05..0.6 */
+  public void setFocusRadius(float r) { radius = Math.max(0.05f, Math.min(0.6f, r)); }
+  /** ponto de foco em coordenadas da textura (0..1). */
+  public void setFocusPoint(float x, float y) { focusX = clamp01(x); focusY = clamp01(y); }
+  /** multiplicadores de balanço de branco fino (1,1,1 = neutro). */
+  public void setWhiteBalance(float r, float g, float b) { wbR = r; wbG = g; wbB = b; }
 
   /** data = RGBA, largura n*n, altura n. Liga a LUT. */
   public void setLut(byte[] data, int n) { pendingN = n; pendingLut = data; useLut = true; }
+
+  private static float clamp01(float v) { return Math.max(0f, Math.min(1f, v)); }
 
   @Override
   protected void initGlFilter(Context context) {
@@ -108,6 +149,13 @@ public class CineFilterRender extends BaseFilterRender {
     uLutNHandle = GLES20.glGetUniformLocation(program, "uLutN");
     uLookHandle = GLES20.glGetUniformLocation(program, "uLook");
     uAmtHandle = GLES20.glGetUniformLocation(program, "uAmt");
+    uTintHandle = GLES20.glGetUniformLocation(program, "uTint");
+    uProfileHandle = GLES20.glGetUniformLocation(program, "uProfile");
+    uBlurHandle = GLES20.glGetUniformLocation(program, "uBlur");
+    uFocusHandle = GLES20.glGetUniformLocation(program, "uFocus");
+    uRadiusHandle = GLES20.glGetUniformLocation(program, "uRadius");
+    uTexelHandle = GLES20.glGetUniformLocation(program, "uTexel");
+    uWBHandle = GLES20.glGetUniformLocation(program, "uWB");
   }
 
   private void uploadLutIfNeeded() {
@@ -156,6 +204,14 @@ public class CineFilterRender extends BaseFilterRender {
     GLES20.glUniform1f(uLookHandle, lutReady ? 100f : (useLut ? 0f : look));
     GLES20.glUniform1f(uAmtHandle, amount);
     GLES20.glUniform1f(uLutNHandle, (float) lutN);
+    GLES20.glUniform1f(uTintHandle, tint);
+    GLES20.glUniform1f(uProfileHandle, profile);
+    GLES20.glUniform1f(uBlurHandle, blur);
+    GLES20.glUniform2f(uFocusHandle, focusX, focusY);
+    GLES20.glUniform1f(uRadiusHandle, radius);
+    int w = Math.max(1, getWidth()), h = Math.max(1, getHeight());
+    GLES20.glUniform2f(uTexelHandle, 1f / w, 1f / h);
+    GLES20.glUniform3f(uWBHandle, wbR, wbG, wbB);
 
     GLES20.glUniform1i(uLutHandle, 1);
     GLES20.glActiveTexture(GLES20.GL_TEXTURE1);
