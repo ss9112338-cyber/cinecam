@@ -1,0 +1,47 @@
+name: Gerar APK
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: CineCam-Android/CineCam-Android
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+
+      - name: Compilar o app
+        run: gradle assembleRelease --stacktrace --no-daemon
+
+      - name: Renomear APK
+        run: cp app/build/outputs/apk/release/app-release.apk CineCam.apk
+
+      - name: Guardar APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: CineCam-APK
+          path: CineCam-Android/CineCam-Android/CineCam.apk
+
+      - name: Publicar em Releases (para baixar no celular)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.${{ github.run_number }}
+          name: CineCam versão ${{ github.run_number }}
+          body: Toque em CineCam.apk para baixar e instalar no celular.
+          files: CineCam-Android/CineCam-Android/CineCam.apk
+          make_latest: true
