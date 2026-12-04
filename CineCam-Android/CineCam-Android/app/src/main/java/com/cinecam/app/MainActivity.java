@@ -3,44 +3,60 @@ package com.cinecam.app;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ContentUris;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
-import android.graphics.Canvas;
+import android.database.Cursor;
+import android.graphics.Bitmap;
 import android.graphics.Color;
-import android.graphics.Paint;
+import android.graphics.ImageFormat;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraManager;
 import android.hardware.camera2.CaptureRequest;
 import android.hardware.camera2.CaptureResult;
+import android.media.Image;
 import android.media.MediaScannerConnection;
 import android.net.Uri;
+import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.StatFs;
 import android.os.SystemClock;
 import android.provider.MediaStore;
+import android.text.Editable;
 import android.text.InputType;
+import android.text.TextWatcher;
 import android.util.Range;
+import android.util.Rational;
 import android.util.Size;
+import android.util.SizeF;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
-import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
@@ -49,8 +65,14 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import com.pedro.common.ConnectChecker;
+import com.pedro.common.VideoCodec;
+import com.pedro.encoder.input.audio.CustomAudioEffect;
+import com.pedro.encoder.input.gl.render.RenderMode;
+import com.pedro.encoder.input.gl.render.filters.AssistFilterRender;
 import com.pedro.encoder.input.gl.render.filters.CineFilterRender;
+import com.pedro.encoder.input.sources.audio.MicrophoneSource;
 import com.pedro.encoder.input.sources.video.Camera2Source;
+import com.pedro.encoder.input.video.Camera2ApiManager;
 import com.pedro.library.base.recording.RecordController;
 import com.pedro.library.multiple.MultiStream;
 import com.pedro.library.multiple.MultiType;
@@ -61,90 +83,120 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Date;
+import java.util.List;
 import java.util.Locale;
 
 import kotlin.Unit;
 
-public class MainActivity extends Activity implements SurfaceHolder.Callback {
+public class MainActivity extends Activity implements SurfaceHolder.Callback, SensorEventListener {
 
-  // ---------- constantes ----------
-  static final int ACC = 0xFFFFB020, REC = 0xFFFF2D2D, OK = 0xFF3DDC84, BAR = 0xCC121214,
-      CHIP = 0xFF26262B, DIM = 0xFF9A9AA2, WHITE = 0xFFF2F2F2;
-  static final String[] LOOKS = {"Natural", "Cinema", "Filme quente", "Preto e branco", "Noite fria",
-      "Log (flat)", "Vibrante", "Bleach bypass"};
+  // ---------- cores ----------
+  static final int ACC = Views.ACC, INK = Views.INK, DIM = Views.DIM, REC = 0xFFFF2D2D, OK = 0xFF3DDC84;
+  static final int BAR = 0xF20B0F17, PANEL = 0xE60E131D, CARD = 0xFF161C28, CHIP = 0xFF1F2736, LINE = 0xFF232B3B;
+
+  static final String[] LOOKS = {"Natural", "Cinema", "Filme quente", "Preto e branco", "Noite fria", "Log (flat)", "Vibrante", "Bleach", "Teal suave"};
+  static final int[][] LOOK_SW = {{0xFF8A8F99, 0xFFD8DCE3}, {0xFF1F5E6E, 0xFFE89A4B}, {0xFF7A4A2A, 0xFFF2D39B}, {0xFF222222, 0xFFDDDDDD},
+      {0xFF1A2A4A, 0xFF8FB3D9}, {0xFF6E6E6E, 0xFFB5B5B5}, {0xFFD62F5B, 0xFF2FB6D6}, {0xFF4A4A40, 0xFFC9C2A0}, {0xFF2B5F66, 0xFFD9B48F}};
   static final String[][] DESTS = {
-      {"YouTube", "rtmp://a.rtmp.youtube.com/live2", "YouTube Studio → Criar → Transmitir ao vivo → copie a Chave da transmissão."},
+      {"YouTube", "rtmp://a.rtmp.youtube.com/live2", "YouTube Studio → Criar → Transmitir ao vivo → Chave da transmissão."},
       {"Facebook", "rtmps://live-api-s.facebook.com:443/rtmp/", "Facebook → Vídeo ao vivo → Usar chave de transmissão."},
-      {"Instagram", "", "No computador: instagram.com → Criar → Vídeo ao vivo. Copie URL e chave (muda a cada live). Precisa de conta profissional."},
+      {"Instagram", "", "No computador: instagram.com → Criar → Vídeo ao vivo. Copie URL e chave (muda a cada live)."},
       {"TikTok", "", "TikTok LIVE Center / Transmitir pelo PC. Só contas liberadas. A chave muda a cada live."},
       {"Kwai", "", "Só se o Kwai liberar servidor e chave RTMP para sua conta."},
-      {"Outro (RTMP)", "", "Qualquer plataforma que dê URL do servidor e chave."}};
-  static final int[] AWB_MODES = {CaptureRequest.CONTROL_AWB_MODE_AUTO, CaptureRequest.CONTROL_AWB_MODE_INCANDESCENT,
-      CaptureRequest.CONTROL_AWB_MODE_FLUORESCENT, CaptureRequest.CONTROL_AWB_MODE_DAYLIGHT,
-      CaptureRequest.CONTROL_AWB_MODE_CLOUDY_DAYLIGHT, CaptureRequest.CONTROL_AWB_MODE_SHADE};
-  static final String[] AWB_NAMES = {"AUTO", "2800K Lâmpada", "4000K Fluorescente", "5600K Sol", "6500K Nublado", "7500K Sombra"};
-  static final String[] AWB_SHORT = {"AUTO", "2800K", "4000K", "5600K", "6500K", "7500K"};
+      {"Outro (RTMP)", "", "Qualquer plataforma com URL do servidor e chave."}};
+  static final int[] WB_PRESET_K = {2850, 4000, 5500, 6500, 7500};
+  static final int[] WB_PRESET_MODE = {CaptureRequest.CONTROL_AWB_MODE_INCANDESCENT, CaptureRequest.CONTROL_AWB_MODE_FLUORESCENT,
+      CaptureRequest.CONTROL_AWB_MODE_DAYLIGHT, CaptureRequest.CONTROL_AWB_MODE_CLOUDY_DAYLIGHT, CaptureRequest.CONTROL_AWB_MODE_SHADE};
   static final int REQ_PERM = 1, REQ_LUT = 2;
 
   // ---------- estado ----------
   SharedPreferences sp;
   MultiStream stream;
   Camera2Source cam;
-  CineFilterRender filter;
+  MicrophoneSource mic;
+  CineFilterRender baseFilter, lookFilter;
+  AssistFilterRender assist;
   final Handler ui = new Handler(Looper.getMainLooper());
   boolean surfaceReady = false;
 
-  int res, fps, br;
-  boolean vert, gridOn, stab;
-  int look; String lutName; float amt;
-
-  Long shutterNs = null; Integer iso = null; int ev = 0; int awbIdx = 0; Float focus = null; float zoom = 1f;
-  volatile Long lastExp = null; volatile Integer lastIso = null;
-  Range<Long> expRange; Range<Integer> isoRange; Range<Integer> evRange; float minFocus = 0f;
-  Range<Float> zoomRange; boolean manualSensor = false; boolean torch = false;
+  Long shutterNs = null; Integer iso = null; int ev = 0; Integer wbK = null; int tint = 0; Float focus = null; float zoom = 1f;
+  boolean aeLock = false, awbLock = false, torch = false;
+  volatile Long lastExp = null; volatile Integer lastIso = null; volatile Float lastFocus = null;
+  Range<Long> expRange; Range<Integer> isoRange; Range<Integer> evRange; Rational evStep; float minFocus = 0f;
+  Range<Float> zoomRange; boolean manualSensor = false; float fNumber = 0f; float focalEq = 0f;
+  List<Range<Integer>> fpsRanges = new ArrayList<>();
+  final ArrayList<String[]> lenses = new ArrayList<>();
 
   boolean recording = false; long recStart = 0; String recPath;
   final boolean[] destActive = new boolean[DESTS.length];
   final String[] destState = new String[DESTS.length];
-  long liveStart = 0; long liveBitrate = 0;
+  long liveStart = 0; volatile long liveBitrate = 0; boolean liveForceH264 = false;
+  float roll = 0f, downX = 0f; boolean dimmed = false;
+  long lastHist = 0, lastMeter = 0;
 
   // ---------- views ----------
-  FrameLayout root;
+  FrameLayout root, pageCamera, panelHolder;
+  View pageMedia, pageLive, pageSettings;
+  LinearLayout mediaGrid, liveBody, settingsList, navBar;
   SurfaceView surface;
-  GridView grid;
-  TextView tFormat, tLook, tClock, tLive, tStatus, bRec, bLive, bTorch;
-  LinearLayout items, panel, pChips;
-  HorizontalScrollView pChipsScroll;
-  TextView pTitle, pValue, pAuto;
-  SeekBar pSeek;
-  LinearLayout pSeekRow;
-  String sel = null;
-  SeekFn seekFn = null;
-
-  interface SeekFn { void set(int pos); }
+  Views.OverlayView overlay;
+  Views.HistogramView hist;
+  Views.MeterView meter;
+  TextView tFormat, tTime, tLive, tStatus;
+  LinearLayout paramRow;
+  Views.IconView iFocus, iLut, iLens, iEv, iAe, iGuides, iTorch;
+  TextView bRec;
+  String openPanel = null;
+  int page = 0;
 
   // =====================================================================
   @Override
   protected void onCreate(Bundle b) {
     super.onCreate(b);
     requestWindowFeature(Window.FEATURE_NO_TITLE);
-    getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON | WindowManager.LayoutParams.FLAG_FULLSCREEN);
-    sp = getSharedPreferences("cine", MODE_PRIVATE);
-    res = sp.getInt("res", 1080); fps = sp.getInt("fps", 30); br = sp.getInt("br", 8);
-    vert = sp.getBoolean("vert", false); gridOn = sp.getBoolean("grid", true); stab = sp.getBoolean("stab", false);
-    look = sp.getInt("look", 0); lutName = sp.getString("lut", ""); amt = sp.getFloat("amt", 1f);
+    getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    getWindow().setStatusBarColor(Color.BLACK);
+    getWindow().setNavigationBarColor(Color.BLACK);
+    setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+    sp = getSharedPreferences("jd", MODE_PRIVATE);
     Arrays.fill(destState, "");
     buildUi();
-    hideBars();
     if (hasPerms()) init();
     else requestPermissions(new String[]{Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO}, REQ_PERM);
     ui.post(ticker);
   }
+
+  // preferências
+  int pi(String k, int d) { return sp.getInt(k, d); }
+  boolean pb(String k, boolean d) { return sp.getBoolean(k, d); }
+  String ps(String k, String d) { return sp.getString(k, d); }
+  float pf(String k, float d) { return sp.getFloat(k, d); }
+  void put(String k, Object v) {
+    SharedPreferences.Editor e = sp.edit();
+    if (v instanceof Integer) e.putInt(k, (Integer) v);
+    else if (v instanceof Boolean) e.putBoolean(k, (Boolean) v);
+    else if (v instanceof Float) e.putFloat(k, (Float) v);
+    else e.putString(k, String.valueOf(v));
+    e.apply();
+  }
+
+  int res() { return pi("res", 1080); }
+  int fps() { return pi("fps", 30); }
+  boolean vert() { return pb("vert", true); }
+  int bitrate() {
+    int q = pi("q", 1), r = res();
+    int[] t = r == 2160 ? new int[]{80, 60, 45, 30} : r == 720 ? new int[]{20, 12, 8, 5} : new int[]{40, 24, 16, 10};
+    int v = t[Math.max(0, Math.min(3, q))];
+    if (fps() >= 50) v = v * 3 / 2;
+    return v * 1_000_000;
+  }
+  int liveBitrateBps() { return pi("livebr", 6) * 1_000_000; }
 
   boolean hasPerms() {
     return checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
@@ -156,19 +208,20 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     super.onRequestPermissionsResult(code, p, r);
     if (code == REQ_PERM) {
       if (hasPerms()) init();
-      else {
-        tStatus.setText("O CineCam precisa da câmera e do microfone. Libere em Configurações do Android → Apps → CineCam → Permissões.");
-        tStatus.setVisibility(View.VISIBLE);
-      }
+      else { tStatus.setText("O JDCamera precisa da câmera e do microfone. Libere em Configurações do Android → Apps → JDCamera."); tStatus.setVisibility(View.VISIBLE); }
     }
   }
 
+  // =====================================================================
+  // CÂMERA
+  // =====================================================================
   void init() {
     if (stream != null) return;
     ConnectChecker[] checkers = new ConnectChecker[DESTS.length];
     for (int i = 0; i < DESTS.length; i++) checkers[i] = new DestChecker(i);
     stream = new MultiStream(this, checkers, null, null, null);
     cam = (Camera2Source) stream.getVideoSource();
+    try { mic = (MicrophoneSource) stream.getAudioSource(); } catch (Throwable e) { mic = null; }
     try { stream.getGlInterface().setAutoHandleOrientation(true); } catch (Throwable ignored) { }
     for (int i = 0; i < DESTS.length; i++) {
       try { stream.getStreamClient(MultiType.RTMP, i).setReTries(10); } catch (Throwable ignored) { }
@@ -177,45 +230,61 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       cam.setCustomOnCaptureCompletedCallback((session, request, result) -> {
         Long e = result.get(CaptureResult.SENSOR_EXPOSURE_TIME);
         Integer s = result.get(CaptureResult.SENSOR_SENSITIVITY);
+        Float f = result.get(CaptureResult.LENS_FOCUS_DISTANCE);
         if (e != null) lastExp = e;
         if (s != null) lastIso = s;
+        if (f != null) lastFocus = f;
         return Unit.INSTANCE;
       });
     } catch (Throwable ignored) { }
+    if (mic != null) {
+      try {
+        mic.setAudioEffect(new CustomAudioEffect() {
+          @Override public byte[] process(byte[] pcm) { measureAudio(pcm); return pcm; }
+        });
+      } catch (Throwable ignored) { }
+    }
     prepare();
     if (surfaceReady) startPreview();
   }
 
   int[] size() {
-    int h = res, w = res == 720 ? 1280 : res == 2160 ? 3840 : 1920;
+    int h = res(), w = h == 720 ? 1280 : h == 2160 ? 3840 : 1920;
     return new int[]{w, h};
   }
 
   void prepare() {
     int[] s = size();
-    boolean ok = tryPrepare(s[0], s[1], fps);
-    if (!ok && fps > 30) {
-      toast("Este celular não aceitou " + fps + " fps em " + res + "p. Usando 30 fps.");
-      fps = 30; sp.edit().putInt("fps", 30).apply();
-      ok = tryPrepare(s[0], s[1], fps);
+    try {
+      boolean h265 = "h265".equals(ps("codec", "h264")) && !liveForceH264;
+      stream.setVideoCodec(h265 ? VideoCodec.H265 : VideoCodec.H264);
+    } catch (Throwable ignored) { }
+    boolean ok = tryPrepare(s[0], s[1], fps());
+    if (!ok && fps() > 30) {
+      toast("Este celular não aceitou " + fps() + " fps em " + res() + "p. Usando 30 fps.");
+      put("fps", 30); ok = tryPrepare(s[0], s[1], 30);
     }
-    if (!ok && res > 1080) {
+    if (!ok && res() > 1080) {
       toast("4K não suportado aqui. Usando 1080p.");
-      res = 1080; sp.edit().putInt("res", 1080).apply();
-      s = size(); ok = tryPrepare(s[0], s[1], fps);
+      put("res", 1080); s = size(); ok = tryPrepare(s[0], s[1], fps());
     }
     if (!ok) toast("Não consegui configurar a câmera/microfone.");
     try {
       int max = cam.getMaxSupportedFps(new Size(s[0], s[1]));
-      if (max > 0 && max < fps) toast("A câmera deste celular chega a " + max + " fps em " + res + "p.");
+      if (max > 0 && max < fps()) toast("Nesta lente a câmera chega a " + max + " fps em " + res() + "p.");
     } catch (Throwable ignored) { }
-    updateFormat();
+    if (mic != null) { try { mic.setMicrophoneVolume(pf("gain", 1f)); } catch (Throwable ignored) { } }
+    if (!pb("audio", true) && mic != null) { try { mic.mute(); } catch (Throwable ignored) { } }
+    overlay.videoAspect = vert() ? (float) s[1] / s[0] : (float) s[0] / s[1];
+    overlay.invalidate();
+    updateTop();
   }
 
   boolean tryPrepare(int w, int h, int f) {
     try {
-      return stream.prepareVideo(w, h, br * 1_000_000, f, 2, vert ? 90 : 0)
-          && stream.prepareAudio(44100, true, 128_000);
+      int br = isLive() || liveForceH264 ? liveBitrateBps() : bitrate();
+      return stream.prepareVideo(w, h, br, f, 1, vert() ? 90 : 0)
+          && stream.prepareAudio(pi("sr", 48000), pb("stereo", true), 192_000, false, pb("anr", false));
     } catch (Throwable e) {
       return false;
     }
@@ -225,30 +294,42 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     if (stream == null || stream.isOnPreview()) return;
     try {
       stream.startPreview(surface);
-      CineFilterRender f = new CineFilterRender();
-      f.setAmount(amt);
-      filter = f;
-      applyLook(false);
-      stream.getGlInterface().setFilter(f);
+      setupFilters();
     } catch (Throwable e) {
       toast("Erro ao abrir a câmera: " + e.getMessage());
     }
     ui.postDelayed(this::afterCameraOpen, 900);
   }
 
+  void setupFilters() {
+    baseFilter = new CineFilterRender();
+    lookFilter = new CineFilterRender();
+    assist = new AssistFilterRender();
+    try { lookFilter.setRenderMode(pb("lutrec", true) ? RenderMode.ALL : RenderMode.PREVIEW); } catch (Throwable ignored) { }
+    try { assist.setRenderMode(RenderMode.PREVIEW); } catch (Throwable ignored) { }
+    applyBase(); applyLook(false); applyAssist();
+    try {
+      stream.getGlInterface().clearFilters();
+      stream.getGlInterface().addFilter(baseFilter);
+      stream.getGlInterface().addFilter(lookFilter);
+      stream.getGlInterface().addFilter(assist);
+    } catch (Throwable e) {
+      try { stream.getGlInterface().setFilter(lookFilter); } catch (Throwable ignored) { }
+    }
+  }
+
   void afterCameraOpen() {
     readCharacteristics();
-    if (stab) { try { cam.enableVideoStabilization(); } catch (Throwable ignored) { } }
     if (zoomRange != null && zoom > 1f) { try { cam.setZoom(zoom); } catch (Throwable ignored) { } }
-    applyManual();
-    updateItems();
+    if (pb("hist", true)) startHistogram();
+    ui.postDelayed(this::applyManual, pb("hist", true) ? 900 : 0);
+    updateParams();
   }
 
   void restartCamera() {
     if (stream == null) return;
-    if (stream.isStreaming() || stream.isRecording()) { toast("Pare a gravação/live antes de mudar isso."); return; }
+    if (stream.isRecording()) { toast("Pare a gravação antes de mudar isso."); return; }
     try { if (stream.isOnPreview()) stream.stopPreview(); stream.release(); } catch (Throwable ignored) { }
-    shutterNs = null; iso = null; focus = null;
     prepare();
     if (surfaceReady) startPreview();
   }
@@ -256,28 +337,69 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   void readCharacteristics() {
     try {
       CameraManager m = (CameraManager) getSystemService(Context.CAMERA_SERVICE);
-      CameraCharacteristics c = m.getCameraCharacteristics(String.valueOf(cam.getCurrentCameraId()));
+      String id = String.valueOf(cam.getCurrentCameraId());
+      CameraCharacteristics c = m.getCameraCharacteristics(id);
       expRange = c.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE);
       isoRange = c.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE);
       evRange = c.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE);
+      evStep = c.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP);
       Float mf = c.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE);
       minFocus = mf == null ? 0f : mf;
+      float[] ap = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_APERTURES);
+      fNumber = ap != null && ap.length > 0 ? ap[0] : 0f;
+      focalEq = equivFocal(c);
+      Range<Integer>[] fr = c.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
+      fpsRanges = fr == null ? new ArrayList<>() : Arrays.asList(fr);
       int[] caps = c.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES);
       manualSensor = false;
-      if (caps != null) for (int x : caps)
-        if (x == CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR) manualSensor = true;
+      if (caps != null) for (int x : caps) if (x == CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR) manualSensor = true;
+      buildLensList(m);
     } catch (Throwable e) {
       manualSensor = false;
     }
     try { zoomRange = cam.getZoomRange(); } catch (Throwable e) { zoomRange = null; }
   }
 
+  static float equivFocal(CameraCharacteristics c) {
+    try {
+      float[] fl = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS);
+      SizeF ss = c.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE);
+      if (fl == null || fl.length == 0 || ss == null) return 0f;
+      double diag = Math.sqrt(ss.getWidth() * ss.getWidth() + ss.getHeight() * ss.getHeight());
+      return (float) (fl[0] * 43.27 / diag);
+    } catch (Throwable e) { return 0f; }
+  }
+
+  void buildLensList(CameraManager m) {
+    lenses.clear();
+    try {
+      String[] ids = cam.camerasAvailable();
+      int front = 0;
+      for (String id : ids) {
+        CameraCharacteristics c = m.getCameraCharacteristics(id);
+        Integer facing = c.get(CameraCharacteristics.LENS_FACING);
+        float eq = equivFocal(c);
+        String label;
+        if (facing != null && facing == CameraCharacteristics.LENS_FACING_FRONT) label = "Frontal" + (++front > 1 ? " " + front : "");
+        else label = eq > 0 ? Math.round(eq) + "mm" : "Câmera " + id;
+        lenses.add(new String[]{id, label, String.valueOf(eq)});
+      }
+    } catch (Throwable ignored) { }
+  }
+
+  /** Aplica todos os ajustes manuais e de qualidade na câmera. */
   void applyManual() {
     if (cam == null) return;
-    final Long sh = shutterNs; final Integer is = iso; final Float fo = focus;
-    final int e = ev, awb = AWB_MODES[awbIdx];
+    final Long sh = shutterNs; final Integer is = iso; final Float fo = focus; final Integer wk = wbK;
+    final int e = ev, f = fps();
     final boolean manual = manualSensor && (sh != null || is != null);
-    final long frame = 1_000_000_000L / Math.max(1, fps);
+    final long frame = 1_000_000_000L / Math.max(1, f);
+    final boolean lockAe = aeLock, lockAwb = awbLock || (recording && pb("wblock", true));
+    final int nr = pi("nr", 2), edge = pi("edge", 1), stab = pi("stab", 2), flick = pi("flicker", 0);
+    final boolean dist = pb("distort", true);
+    Range<Integer> fixed = null;
+    for (Range<Integer> r : fpsRanges) if (r.getLower() == f && r.getUpper() == f) fixed = r;
+    final Range<Integer> fpsRange = fixed;
     try {
       cam.setCustomRequest(bld -> {
         if (manual) {
@@ -290,37 +412,159 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         } else {
           bld.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON);
           bld.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, e);
+          bld.set(CaptureRequest.CONTROL_AE_LOCK, lockAe);
+          if (fpsRange != null) bld.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fpsRange);
         }
-        bld.set(CaptureRequest.CONTROL_AWB_MODE, awb);
+        if (wk == null) bld.set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_AUTO);
+        else bld.set(CaptureRequest.CONTROL_AWB_MODE, WB_PRESET_MODE[nearestPreset(wk)]);
+        bld.set(CaptureRequest.CONTROL_AWB_LOCK, lockAwb && wk == null);
         if (fo != null) {
           bld.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF);
           bld.set(CaptureRequest.LENS_FOCUS_DISTANCE, fo);
         } else {
           bld.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO);
         }
+        bld.set(CaptureRequest.NOISE_REDUCTION_MODE, nr == 2 ? CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY
+            : nr == 1 ? CaptureRequest.NOISE_REDUCTION_MODE_FAST : CaptureRequest.NOISE_REDUCTION_MODE_OFF);
+        bld.set(CaptureRequest.EDGE_MODE, edge == 2 ? CaptureRequest.EDGE_MODE_HIGH_QUALITY
+            : edge == 1 ? CaptureRequest.EDGE_MODE_FAST : CaptureRequest.EDGE_MODE_OFF);
+        bld.set(CaptureRequest.TONEMAP_MODE, CaptureRequest.TONEMAP_MODE_HIGH_QUALITY);
+        bld.set(CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE, CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE_HIGH_QUALITY);
+        bld.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, stab >= 1 ? CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON
+            : CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF);
+        bld.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, stab >= 2 ? CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON
+            : CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF);
+        if (Build.VERSION.SDK_INT >= 28) {
+          bld.set(CaptureRequest.DISTORTION_CORRECTION_MODE, dist ? CaptureRequest.DISTORTION_CORRECTION_MODE_HIGH_QUALITY
+              : CaptureRequest.DISTORTION_CORRECTION_MODE_OFF);
+        }
+        bld.set(CaptureRequest.CONTROL_AE_ANTIBANDING_MODE, flick == 1 ? CaptureRequest.CONTROL_AE_ANTIBANDING_MODE_50HZ
+            : flick == 2 ? CaptureRequest.CONTROL_AE_ANTIBANDING_MODE_60HZ
+            : flick == 3 ? CaptureRequest.CONTROL_AE_ANTIBANDING_MODE_OFF : CaptureRequest.CONTROL_AE_ANTIBANDING_MODE_AUTO);
         return Unit.INSTANCE;
       });
     } catch (Throwable ex) {
       toast("O celular recusou esse ajuste.");
     }
+    applyBase();
   }
 
-  // ---------- looks e LUT ----------
+  static int nearestPreset(int k) {
+    int best = 0; double bd = 1e9;
+    for (int i = 0; i < WB_PRESET_K.length; i++) {
+      double d = Math.abs(1e6 / k - 1e6 / WB_PRESET_K[i]);
+      if (d < bd) { bd = d; best = i; }
+    }
+    return best;
+  }
+
+  static float[] kelvinRgb(double k) {
+    double t = k / 100.0, r, g, b;
+    if (t <= 66) { r = 255; g = 99.4708025861 * Math.log(t) - 161.1195681661; }
+    else { r = 329.698727446 * Math.pow(t - 60, -0.1332047592); g = 288.1221695283 * Math.pow(t - 60, -0.0755148492); }
+    if (t >= 66) b = 255; else if (t <= 19) b = 0; else b = 138.5177312231 * Math.log(t - 10) - 305.0447927307;
+    return new float[]{(float) Math.max(1, Math.min(255, r)), (float) Math.max(1, Math.min(255, g)), (float) Math.max(1, Math.min(255, b))};
+  }
+
+  /** Ajustes que vão para a imagem gravada: balanço fino, tom, perfil e desfoque de fundo. */
+  void applyBase() {
+    if (baseFilter == null) return;
+    baseFilter.setTint(tint / 10f);
+    baseFilter.setProfile(pi("profile", 0));
+    baseFilter.setBlur(pf("blur", 0f));
+    baseFilter.setFocusRadius(pf("blurRadius", 0.2f));
+    baseFilter.setLook(0);
+    baseFilter.setAmount(1f);
+    if (wbK != null) {
+      float[] base = kelvinRgb(WB_PRESET_K[nearestPreset(wbK)]), tgt = kelvinRgb(wbK);
+      float mr = (base[0] / tgt[0]) / (base[1] / tgt[1]), mb = (base[2] / tgt[2]) / (base[1] / tgt[1]);
+      baseFilter.setWhiteBalance(mr, 1f, mb);
+    } else baseFilter.setWhiteBalance(1f, 1f, 1f);
+  }
+
+  void applyAssist() {
+    if (assist == null) return;
+    assist.setZebra(pb("zebra", false), pi("zl", 95) / 100f);
+    int pc = pi("pc", 0);
+    float[][] cols = {{1f, .15f, .15f}, {.2f, 1f, .3f}, {.25f, .6f, 1f}, {1f, 1f, 1f}, {1f, .9f, .1f}};
+    float[] c = cols[Math.max(0, Math.min(4, pc))];
+    assist.setPeaking(pb("peak", false), c[0], c[1], c[2]);
+    assist.setFalseColor(pb("falsecolor", false));
+  }
+
+  // ---------- histograma ----------
+  void startHistogram() {
+    try {
+      cam.addImageListener(ImageFormat.YUV_420_888, 2, new Camera2ApiManager.ImageCallback() {
+        @Override public void onImageAvailable(Image image) { computeHistogram(image); }
+      });
+    } catch (Throwable e) { /* sem histograma neste aparelho */ }
+  }
+
+  void stopHistogram() { try { cam.removeImageListener(); } catch (Throwable ignored) { } }
+
+  void computeHistogram(Image img) {
+    long now = SystemClock.uptimeMillis();
+    if (now - lastHist < 160) return;
+    lastHist = now;
+    try {
+      Image.Plane[] pl = img.getPlanes();
+      ByteBuffer y = pl[0].getBuffer(), u = pl[1].getBuffer(), v = pl[2].getBuffer();
+      int w = img.getWidth(), h = img.getHeight();
+      int ys = pl[0].getRowStride(), us = pl[1].getRowStride(), up = pl[1].getPixelStride();
+      int[][] d = new int[3][64];
+      int step = Math.max(4, w / 160);
+      for (int j = 0; j < h; j += step) {
+        for (int i = 0; i < w; i += step) {
+          int Y = y.get(j * ys + i) & 0xFF;
+          int ci = (j / 2) * us + (i / 2) * up;
+          int U = (u.get(ci) & 0xFF) - 128, V = (v.get(ci) & 0xFF) - 128;
+          int R = clamp255(Y + 1.5748f * V), G = clamp255(Y - 0.1873f * U - 0.4681f * V), B = clamp255(Y + 1.8556f * U);
+          d[0][R >> 2]++; d[1][G >> 2]++; d[2][B >> 2]++;
+        }
+      }
+      hist.setData(d);
+    } catch (Throwable ignored) { }
+  }
+
+  static int clamp255(float v) { return (int) Math.max(0, Math.min(255, v)); }
+
+  // ---------- áudio ----------
+  void measureAudio(byte[] pcm) {
+    long now = SystemClock.uptimeMillis();
+    if (now - lastMeter < 45) return;
+    lastMeter = now;
+    boolean stereo = pb("stereo", true);
+    int pl = 0, pr = 0;
+    for (int i = 0; i + 1 < pcm.length; i += 2) {
+      int s = Math.abs((short) ((pcm[i] & 0xFF) | (pcm[i + 1] << 8)));
+      if (!stereo || ((i / 2) % 2 == 0)) pl = Math.max(pl, s); else pr = Math.max(pr, s);
+    }
+    if (!stereo) pr = pl;
+    float dl = pl <= 0 ? -60 : (float) (20 * Math.log10(pl / 32768.0));
+    float dr = pr <= 0 ? -60 : (float) (20 * Math.log10(pr / 32768.0));
+    meter.setLevels(dl, dr);
+  }
+
+  // =====================================================================
+  // LOOKS E LUTS
+  // =====================================================================
   void applyLook(boolean announce) {
-    if (filter == null) return;
-    filter.setAmount(amt);
-    if (lutName != null && !lutName.isEmpty()) {
+    if (lookFilter == null) return;
+    lookFilter.setAmount(pb("lookOn", true) ? pf("amt", 1f) : 0f);
+    String lut = ps("lut", "");
+    if (!lut.isEmpty()) {
       try {
-        Lut l = Lut.parse(readFile(lutFile(lutName)));
-        filter.setLut(l.rgba, l.size);
-        if (announce) toast("LUT " + lutName + " ativa");
+        Lut l = Lut.parse(readFile(lutFile(lut)));
+        lookFilter.setLut(l.rgba, l.size);
+        if (announce) toast("LUT " + lut + " ativa");
         return;
       } catch (Throwable e) {
         toast("Não consegui ler a LUT: " + e.getMessage());
-        lutName = ""; sp.edit().putString("lut", "").apply();
+        put("lut", "");
       }
     }
-    filter.setLook(look);
+    lookFilter.setLook(pi("look", 0));
   }
 
   File lutDir() { File d = new File(getFilesDir(), "luts"); d.mkdirs(); return d; }
@@ -331,17 +575,18 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     File[] fs = lutDir().listFiles();
     if (fs != null) {
       Arrays.sort(fs, (a, c) -> Long.compare(a.lastModified(), c.lastModified()));
-      for (File f : fs) if (f.getName().toLowerCase(Locale.ROOT).endsWith(".cube"))
-        out.add(f.getName().substring(0, f.getName().length() - 5));
+      for (File f : fs) if (f.getName().toLowerCase(Locale.ROOT).endsWith(".cube")) out.add(f.getName().substring(0, f.getName().length() - 5));
     }
     return out;
   }
 
-  String lookName() { return (lutName != null && !lutName.isEmpty()) ? lutName : LOOKS[look]; }
-
-  static String readFile(File f) throws Exception {
-    try (InputStream in = new FileInputStream(f)) { return readAll(in); }
+  String lookName() {
+    if (!pb("lookOn", true)) return "Desligado";
+    String l = ps("lut", "");
+    return l.isEmpty() ? LOOKS[Math.max(0, Math.min(LOOKS.length - 1, pi("look", 0)))] : l;
   }
+
+  static String readFile(File f) throws Exception { try (InputStream in = new FileInputStream(f)) { return readAll(in); } }
 
   static String readAll(InputStream in) throws Exception {
     ByteArrayOutputStream bo = new ByteArrayOutputStream();
@@ -365,29 +610,31 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     ArrayList<Uri> uris = new ArrayList<>();
     if (data.getClipData() != null) for (int i = 0; i < data.getClipData().getItemCount(); i++) uris.add(data.getClipData().getItemAt(i).getUri());
     else if (data.getData() != null) uris.add(data.getData());
-    String last = null;
+    String last = null; int okCount = 0;
     for (Uri u : uris) {
       try (InputStream in = getContentResolver().openInputStream(u)) {
         String text = readAll(in);
         Lut.parse(text);
         String name = displayName(u);
         try (OutputStream out = new FileOutputStream(lutFile(name))) { out.write(text.getBytes(StandardCharsets.UTF_8)); }
-        last = name;
+        last = name; okCount++;
       } catch (Throwable e) {
         toast("LUT inválida: " + e.getMessage());
       }
     }
     if (last != null) {
-      lutName = last; sp.edit().putString("lut", last).apply();
-      applyLook(true);
-      if ("look".equals(sel)) openPanel("look");
-      updateItems();
+      put("lut", last); put("lookOn", true);
+      applyLook(false);
+      toast(okCount == 1 ? "LUT " + last + " instalada" : okCount + " LUTs instaladas");
+      if ("lut".equals(openPanel)) showPanel("lut");
+      updateTop();
+      if (page == 3) buildSettings("");
     }
   }
 
   String displayName(Uri u) {
     String n = null;
-    try (android.database.Cursor c = getContentResolver().query(u, new String[]{MediaStore.MediaColumns.DISPLAY_NAME}, null, null, null)) {
+    try (Cursor c = getContentResolver().query(u, new String[]{MediaStore.MediaColumns.DISPLAY_NAME}, null, null, null)) {
       if (c != null && c.moveToFirst()) n = c.getString(0);
     } catch (Throwable ignored) { }
     if (n == null) n = "LUT " + (lutNames().size() + 1);
@@ -396,14 +643,17 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     return n;
   }
 
-  // ---------- gravação ----------
+  // =====================================================================
+  // GRAVAÇÃO
+  // =====================================================================
   void toggleRec() {
     if (stream == null) return;
     if (!stream.isRecording()) {
       File dir = getExternalFilesDir(Environment.DIRECTORY_MOVIES);
       if (dir == null) dir = getFilesDir();
       dir.mkdirs();
-      String name = "CINE_" + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date()) + ".mp4";
+      int n = pi("clip", 1); put("clip", n + 1);
+      String name = String.format(Locale.US, "JD_A001_C%03d_%s.mp4", n, new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date()));
       recPath = new File(dir, name).getAbsolutePath();
       try {
         stream.startRecord(recPath, new RecordController.Listener() {
@@ -411,16 +661,19 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
           @Override public void onError(Exception e) { ui.post(() -> toast("Erro na gravação: " + (e == null ? "" : e.getMessage()))); }
         });
         recording = true; recStart = SystemClock.elapsedRealtime();
+        if (pb("wblock", true)) applyManual();
       } catch (Throwable e) {
         toast("Não consegui gravar: " + e.getMessage());
       }
     } else {
       try { stream.stopRecord(); } catch (Throwable ignored) { }
       recording = false;
+      setDim(false);
       final String p = recPath;
       new Thread(() -> saveToGallery(p)).start();
+      if (pb("wblock", true)) applyManual();
     }
-    updateButtons();
+    updateRecButton();
   }
 
   void saveToGallery(String path) {
@@ -431,7 +684,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         ContentValues v = new ContentValues();
         v.put(MediaStore.MediaColumns.DISPLAY_NAME, src.getName());
         v.put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4");
-        v.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/CineCam");
+        v.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/JDCamera");
         v.put(MediaStore.MediaColumns.IS_PENDING, 1);
         Uri uri = getContentResolver().insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, v);
         if (uri == null) throw new Exception("sem acesso à galeria");
@@ -439,14 +692,14 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         v.clear(); v.put(MediaStore.MediaColumns.IS_PENDING, 0);
         getContentResolver().update(uri, v, null, null);
       } else {
-        File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES), "CineCam");
+        File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES), "JDCamera");
         dir.mkdirs();
         File dst = new File(dir, src.getName());
         try (InputStream in = new FileInputStream(src); OutputStream out = new FileOutputStream(dst)) { copy(in, out); }
         MediaScannerConnection.scanFile(this, new String[]{dst.getAbsolutePath()}, null, null);
       }
       src.delete();
-      ui.post(() -> toast("Vídeo salvo na galeria (Filmes/CineCam)"));
+      ui.post(() -> { toast("Vídeo salvo na galeria (Filmes/JDCamera)"); if (page == 1) loadMedia(); });
     } catch (Throwable e) {
       ui.post(() -> toast("Vídeo salvo em: " + path));
     }
@@ -457,20 +710,35 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
   }
 
-  // ---------- ao vivo ----------
+  void setDim(boolean d) {
+    dimmed = d;
+    WindowManager.LayoutParams lp = getWindow().getAttributes();
+    lp.screenBrightness = d ? 0.02f : WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
+    getWindow().setAttributes(lp);
+  }
+
+  @Override
+  public boolean onKeyDown(int keyCode, KeyEvent event) {
+    if ((keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) && pb("volrec", true) && page == 0) {
+      if (event.getRepeatCount() == 0) toggleRec();
+      return true;
+    }
+    return super.onKeyDown(keyCode, event);
+  }
+
+  // =====================================================================
+  // AO VIVO
+  // =====================================================================
   class DestChecker implements ConnectChecker {
     final int i;
     DestChecker(int i) { this.i = i; }
     @Override public void onConnectionStarted(String url) { setState(i, "conectando…"); }
-    @Override public void onConnectionSuccess() { setState(i, "no ar ✓"); }
+    @Override public void onConnectionSuccess() { setState(i, "no ar"); }
     @Override public void onConnectionFailed(String reason) {
       boolean retry = false;
       try { retry = stream.getStreamClient(MultiType.RTMP, i).reTry(5000L, reason, null); } catch (Throwable ignored) { }
       if (retry) setState(i, "reconectando…");
-      else {
-        setState(i, "falhou");
-        ui.post(() -> { toast(DESTS[i][0] + ": " + reason); stopDest(i); });
-      }
+      else { setState(i, "falhou"); ui.post(() -> { toast(DESTS[i][0] + ": " + reason); stopDest(i); }); }
     }
     @Override public void onDisconnect() { if (destActive[i]) setState(i, "desconectado"); }
     @Override public void onAuthError() { setState(i, "chave recusada"); ui.post(() -> { toast(DESTS[i][0] + ": chave recusada"); stopDest(i); }); }
@@ -478,37 +746,44 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     @Override public void onNewBitrate(long bitrate) { liveBitrate = bitrate; }
   }
 
-  void setState(int i, String s) { destState[i] = s; ui.post(this::updateStatus); }
+  void setState(int i, String s) { destState[i] = s; ui.post(this::updateLiveStatus); }
 
   boolean isLive() { for (boolean a : destActive) if (a) return true; return false; }
 
   void startLive() {
     if (stream == null) return;
+    boolean any = false;
+    for (int i = 0; i < DESTS.length; i++)
+      if (pb("d" + i + "on", false) && !ps("d" + i + "key", "").trim().isEmpty() && !ps("d" + i + "url", DESTS[i][1]).trim().isEmpty()) any = true;
+    if (!any) { toast("Ative um destino e cole a URL e a chave."); return; }
+    if (stream.isRecording()) { toast("Pare a gravação para iniciar a live (depois você pode gravar junto)."); return; }
+    liveForceH264 = true;
+    restartCamera();
+    ui.postDelayed(this::connectDestinations, 1500);
+  }
+
+  void connectDestinations() {
     int started = 0;
     for (int i = 0; i < DESTS.length; i++) {
-      if (!sp.getBoolean("d" + i + "on", false)) continue;
-      String url = sp.getString("d" + i + "url", DESTS[i][1]).trim();
-      String key = sp.getString("d" + i + "key", "").trim();
+      if (!pb("d" + i + "on", false)) continue;
+      String url = ps("d" + i + "url", DESTS[i][1]).trim(), key = ps("d" + i + "key", "").trim();
       if (url.isEmpty() || key.isEmpty()) continue;
       String endpoint = url.replaceAll("/+$", "") + "/" + key.replaceAll("^/+", "");
-      try {
-        stream.startStream(MultiType.RTMP, i, endpoint);
-        destActive[i] = true; destState[i] = "conectando…"; started++;
-      } catch (Throwable e) {
-        toast(DESTS[i][0] + ": " + e.getMessage());
-      }
+      try { stream.startStream(MultiType.RTMP, i, endpoint); destActive[i] = true; destState[i] = "conectando…"; started++; }
+      catch (Throwable e) { toast(DESTS[i][0] + ": " + e.getMessage()); }
     }
-    if (started == 0) { toast("Ative um destino e cole a URL e a chave."); return; }
+    if (started == 0) { toast("Não consegui iniciar a live."); liveForceH264 = false; restartCamera(); return; }
     liveStart = SystemClock.elapsedRealtime();
-    updateButtons(); updateStatus();
+    updateLiveStatus(); updateRecButton();
+    if (page == 2) buildLive();
   }
 
   void stopDest(int i) {
     if (!destActive[i]) return;
     try { stream.stopStream(MultiType.RTMP, i); } catch (Throwable ignored) { }
     destActive[i] = false;
-    if (!isLive()) { try { stream.stopStream(); } catch (Throwable ignored) { } }
-    updateButtons(); updateStatus();
+    if (!isLive()) finishLive();
+    updateLiveStatus();
   }
 
   void stopLive() {
@@ -516,394 +791,307 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       if (destActive[i]) { try { stream.stopStream(MultiType.RTMP, i); } catch (Throwable ignored) { } destActive[i] = false; }
       destState[i] = "";
     }
+    finishLive();
+  }
+
+  void finishLive() {
     try { stream.stopStream(); } catch (Throwable ignored) { }
-    updateButtons(); updateStatus();
+    liveBitrate = 0;
+    if (liveForceH264) { liveForceH264 = false; if (!stream.isRecording()) restartCamera(); }
+    updateLiveStatus(); updateRecButton();
+    if (page == 2) buildLive();
   }
 
-  void showLiveDialog() {
-    if (isLive()) {
-      new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
-          .setTitle("Encerrar a transmissão?")
-          .setPositiveButton("Encerrar", (d, w) -> stopLive())
-          .setNegativeButton("Continuar no ar", null).show();
-      return;
-    }
-    LinearLayout box = vbox(); box.setPadding(dp(18), dp(8), dp(18), dp(8));
-    box.addView(text("Ative as redes, cole a URL do servidor e a chave de transmissão. Dá para ir ao vivo em várias ao mesmo tempo (cada rede usa mais internet).", 13, DIM));
-    final Switch[] sw = new Switch[DESTS.length];
-    final EditText[] urls = new EditText[DESTS.length], keys = new EditText[DESTS.length];
-    for (int i = 0; i < DESTS.length; i++) {
-      LinearLayout card = vbox(); card.setPadding(dp(12), dp(10), dp(12), dp(12));
-      card.setBackground(round(0xFF1A1A1E, 12));
-      LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2); lp.topMargin = dp(10);
-      box.addView(card, lp);
-      sw[i] = new Switch(this); sw[i].setText(DESTS[i][0]); sw[i].setTextColor(WHITE); sw[i].setTextSize(16);
-      sw[i].setChecked(sp.getBoolean("d" + i + "on", false));
-      card.addView(sw[i]);
-      urls[i] = field("URL do servidor (rtmp:// ou rtmps://)", sp.getString("d" + i + "url", DESTS[i][1]), false);
-      keys[i] = field("Chave de transmissão", sp.getString("d" + i + "key", ""), true);
-      final LinearLayout fields = vbox();
-      fields.addView(urls[i]); fields.addView(keys[i]);
-      fields.addView(text(DESTS[i][2], 12, DIM));
-      fields.setVisibility(sw[i].isChecked() ? View.VISIBLE : View.GONE);
-      sw[i].setOnCheckedChangeListener((v, on) -> fields.setVisibility(on ? View.VISIBLE : View.GONE));
-      card.addView(fields);
-    }
-    box.addView(text("Qualidade da live: " + br + " Mbps (mude em Configurações). Para Instagram e TikTok use o celular em pé e Orientação Vertical.", 12, DIM));
-    ScrollView sv = new ScrollView(this); sv.addView(box);
-    new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
-        .setTitle("Transmissão ao vivo")
-        .setView(sv)
-        .setPositiveButton("INICIAR", (d, w) -> {
-          SharedPreferences.Editor e = sp.edit();
-          for (int i = 0; i < DESTS.length; i++) {
-            e.putBoolean("d" + i + "on", sw[i].isChecked());
-            e.putString("d" + i + "url", urls[i].getText().toString().trim());
-            e.putString("d" + i + "key", keys[i].getText().toString().trim());
-          }
-          e.apply();
-          startLive();
-        })
-        .setNegativeButton("Salvar e fechar", (d, w) -> {
-          SharedPreferences.Editor e = sp.edit();
-          for (int i = 0; i < DESTS.length; i++) {
-            e.putBoolean("d" + i + "on", sw[i].isChecked());
-            e.putString("d" + i + "url", urls[i].getText().toString().trim());
-            e.putString("d" + i + "key", keys[i].getText().toString().trim());
-          }
-          e.apply();
-        }).show();
-  }
+  // =====================================================================
+  // INTERFACE: TELA DA CÂMERA
+  // =====================================================================
+  void buildUi() {
+    root = new FrameLayout(this);
+    root.setBackgroundColor(Color.BLACK);
 
-  EditText field(String hint, String value, boolean secret) {
-    EditText e = new EditText(this);
-    e.setHint(hint); e.setText(value); e.setSingleLine(true);
-    e.setTextColor(WHITE); e.setHintTextColor(0xFF666670); e.setTextSize(15);
-    e.setInputType(secret ? (InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD)
-        : (InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI));
-    return e;
-  }
-
-  // ---------- configurações ----------
-  void showSettings() {
-    final int oRes = res, oFps = fps, oBr = br; final boolean oVert = vert;
-    LinearLayout box = vbox(); box.setPadding(dp(18), dp(6), dp(18), dp(10));
-    box.addView(seg("Resolução", new String[]{"720p", "1080p", "4K"}, res == 720 ? 0 : res == 2160 ? 2 : 1,
-        i -> res = i == 0 ? 720 : i == 2 ? 2160 : 1080));
-    box.addView(seg("Quadros por segundo", new String[]{"24", "25", "30", "60"}, Arrays.asList(24, 25, 30, 60).indexOf(fps),
-        i -> fps = new int[]{24, 25, 30, 60}[i]));
-    final int[] brs = {4, 6, 8, 12, 16, 25};
-    int bi = 2; for (int i = 0; i < brs.length; i++) if (brs[i] == br) bi = i;
-    box.addView(seg("Qualidade (Mbps) — live: use 4 a 8", new String[]{"4", "6", "8", "12", "16", "25"}, bi, i -> br = brs[i]));
-    box.addView(seg("Orientação do vídeo e da live", new String[]{"Horizontal", "Vertical"}, vert ? 1 : 0, i -> vert = i == 1));
-    box.addView(seg("Grade (regra dos terços)", new String[]{"Ligada", "Desligada"}, gridOn ? 0 : 1, i -> { gridOn = i == 0; grid.invalidate(); }));
-    box.addView(seg("Estabilização", new String[]{"Ligada", "Desligada"}, stab ? 0 : 1, i -> {
-      stab = i == 0;
-      try { if (stab) cam.enableVideoStabilization(); else cam.disableVideoStabilization(); } catch (Throwable ignored) { }
-    }));
-    ArrayList<String> luts = lutNames();
-    box.addView(text("LUTs instaladas", 13, ACC));
-    if (luts.isEmpty()) box.addView(text("Nenhuma. Instale em LOOK → + Instalar LUT (arquivos .cube).", 13, DIM));
-    for (String n : luts) {
-      TextView t = chip("Excluir  " + n, false);
-      t.setOnClickListener(v -> {
-        lutFile(n).delete();
-        if (n.equals(lutName)) { lutName = ""; sp.edit().putString("lut", "").apply(); applyLook(false); }
-        v.setVisibility(View.GONE); updateItems();
-      });
-      LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2); lp.topMargin = dp(6);
-      box.addView(t, lp);
-    }
-    box.addView(text("Controles manuais neste celular: " + (manualSensor ? "obturador e ISO liberados" : "obturador/ISO não liberados (ficam em automático)"), 12, DIM));
-    ScrollView sv = new ScrollView(this); sv.addView(box);
-    new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
-        .setTitle("Configurações").setView(sv)
-        .setPositiveButton("OK", null)
-        .setOnDismissListener(d -> {
-          sp.edit().putInt("res", res).putInt("fps", fps).putInt("br", br).putBoolean("vert", vert)
-              .putBoolean("grid", gridOn).putBoolean("stab", stab).apply();
-          if (res != oRes || fps != oFps || br != oBr || vert != oVert) {
-            if (stream != null && (stream.isStreaming() || stream.isRecording())) {
-              res = oRes; fps = oFps; br = oBr; vert = oVert;
-              sp.edit().putInt("res", res).putInt("fps", fps).putInt("br", br).putBoolean("vert", vert).apply();
-              toast("Pare a gravação/live para mudar formato.");
-            } else restartCamera();
-          }
-          updateItems();
-        }).show();
-  }
-
-  interface Pick { void p(int i); }
-
-  View seg(String title, String[] opts, int cur, Pick pick) {
-    LinearLayout col = vbox();
-    TextView t = text(title, 13, ACC); t.setPadding(0, dp(14), 0, dp(6));
-    col.addView(t);
-    HorizontalScrollView hs = new HorizontalScrollView(this); hs.setHorizontalScrollBarEnabled(false);
-    LinearLayout row = new LinearLayout(this);
-    final TextView[] cs = new TextView[opts.length];
-    for (int i = 0; i < opts.length; i++) {
+    navBar = new LinearLayout(this);
+    navBar.setBackgroundColor(0xFF05070B);
+    navBar.setPadding(0, dp(6), 0, dp(6));
+    String[] navNames = {"Câmera", "Mídia", "Ao vivo", "Configurações"};
+    int[] navIcons = {Views.IconView.CAMERA, Views.IconView.MEDIA, Views.IconView.LIVE, Views.IconView.GEAR};
+    for (int i = 0; i < 4; i++) {
       final int ix = i;
-      cs[i] = chip(opts[i], i == cur);
-      cs[i].setOnClickListener(v -> {
-        for (int k = 0; k < cs.length; k++) styleChip(cs[k], k == ix);
-        pick.p(ix);
-      });
-      LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2); lp.rightMargin = dp(6);
-      row.addView(cs[i], lp);
+      LinearLayout cell = vbox(); cell.setGravity(Gravity.CENTER);
+      Views.IconView ic = new Views.IconView(this, navIcons[i]);
+      cell.addView(ic, new LinearLayout.LayoutParams(dp(30), dp(26)));
+      TextView t = text(navNames[i], 11, DIM); t.setGravity(Gravity.CENTER);
+      cell.addView(t);
+      cell.setOnClickListener(v -> showPage(ix));
+      navBar.addView(cell, new LinearLayout.LayoutParams(0, dp(52), 1));
     }
-    hs.addView(row); col.addView(hs);
-    return col;
+    root.addView(navBar, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
+
+    pageCamera = new FrameLayout(this);
+    FrameLayout.LayoutParams pcl = new FrameLayout.LayoutParams(-1, -1); pcl.bottomMargin = dp(64);
+    root.addView(pageCamera, pcl);
+
+    surface = new SurfaceView(this);
+    surface.getHolder().addCallback(this);
+    pageCamera.addView(surface, new FrameLayout.LayoutParams(-1, -1));
+    overlay = new Views.OverlayView(this);
+    pageCamera.addView(overlay, new FrameLayout.LayoutParams(-1, -1));
+    surface.setOnTouchListener(this::onPreviewTouch);
+
+    LinearLayout top = vbox();
+    GradientDrawable tg = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{0xE6000000, 0x00000000});
+    top.setBackground(tg);
+    top.setPadding(dp(10), dp(8), dp(10), dp(18));
+    LinearLayout r1 = new LinearLayout(this); r1.setGravity(Gravity.CENTER_VERTICAL);
+    tFormat = text("4K\n16:9", 10, Color.BLACK); tFormat.setGravity(Gravity.CENTER); tFormat.setTypeface(Typeface.DEFAULT_BOLD);
+    tFormat.setBackground(round(Color.WHITE, 6)); tFormat.setPadding(dp(6), dp(2), dp(6), dp(2)); tFormat.setLineSpacing(0, 0.85f);
+    tFormat.setOnClickListener(v -> showPage(3));
+    r1.addView(tFormat);
+    tTime = text("00:00:00:00", 28, INK); tTime.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+    tTime.setPadding(dp(10), 0, 0, 0);
+    r1.addView(tTime, new LinearLayout.LayoutParams(0, -2, 1));
+    tLive = text("AO VIVO", 12, Color.WHITE); tLive.setTypeface(Typeface.DEFAULT_BOLD);
+    tLive.setBackground(round(REC, 6)); tLive.setPadding(dp(8), dp(3), dp(8), dp(3)); tLive.setVisibility(View.GONE);
+    r1.addView(tLive);
+    iTorch = new Views.IconView(this, Views.IconView.TORCH);
+    iTorch.setOnClickListener(v -> toggleTorch());
+    r1.addView(iTorch, new LinearLayout.LayoutParams(dp(40), dp(40)));
+    Views.IconView flip = new Views.IconView(this, Views.IconView.FLIP);
+    flip.setOnClickListener(v -> switchCamera(null));
+    r1.addView(flip, new LinearLayout.LayoutParams(dp(40), dp(40)));
+    top.addView(r1);
+    paramRow = new LinearLayout(this);
+    paramRow.setPadding(0, dp(8), 0, 0);
+    String[][] params = {{"lens", "LENTE"}, {"fps", "FPS"}, {"shutter", "OBTUR."}, {"iris", "ÍRIS"}, {"iso", "ISO"}, {"wb", "WB"}, {"tint", "TOM"}};
+    for (String[] pmt : params) {
+      LinearLayout cell = vbox(); cell.setTag(pmt[0]);
+      cell.setPadding(dp(6), dp(4), dp(4), dp(5));
+      LinearLayout lr = new LinearLayout(this); lr.setGravity(Gravity.CENTER_VERTICAL);
+      TextView l = text(pmt[1], 10, 0xFFD0D4DC); l.setTypeface(Typeface.DEFAULT_BOLD); lr.addView(l);
+      TextView a = text("A", 8, Color.WHITE); a.setTag("a"); a.setTypeface(Typeface.DEFAULT_BOLD);
+      a.setBackground(round(Views.BLUE, 3)); a.setPadding(dp(3), 0, dp(3), 0);
+      LinearLayout.LayoutParams al = new LinearLayout.LayoutParams(-2, -2); al.leftMargin = dp(4);
+      lr.addView(a, al);
+      cell.addView(lr);
+      TextView v = text("—", 15, INK); v.setTag("v"); v.setTypeface(Typeface.DEFAULT_BOLD); v.setSingleLine(true);
+      cell.addView(v);
+      cell.setOnClickListener(x -> togglePanel(pmt[0]));
+      paramRow.addView(cell, new LinearLayout.LayoutParams(0, -2, 1));
+    }
+    top.addView(paramRow);
+    tStatus = text("", 12, OK);
+    tStatus.setBackground(round(0xCC000000, 8)); tStatus.setPadding(dp(10), dp(5), dp(10), dp(5));
+    tStatus.setVisibility(View.GONE);
+    LinearLayout.LayoutParams stl = new LinearLayout.LayoutParams(-2, -2); stl.topMargin = dp(6); stl.gravity = Gravity.CENTER_HORIZONTAL;
+    top.addView(tStatus, stl);
+    pageCamera.addView(top, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
+
+    LinearLayout bottom = vbox();
+    FrameLayout info = new FrameLayout(this);
+    info.setPadding(dp(8), 0, dp(8), dp(6));
+    hist = new Views.HistogramView(this);
+    hist.setOnClickListener(v -> togglePanel("info"));
+    info.addView(hist, new FrameLayout.LayoutParams(dp(150), dp(62), Gravity.START));
+    meter = new Views.MeterView(this);
+    meter.setOnClickListener(v -> togglePanel("audio"));
+    info.addView(meter, new FrameLayout.LayoutParams(dp(150), dp(62), Gravity.END));
+    bottom.addView(info, new LinearLayout.LayoutParams(-1, -2));
+    panelHolder = new FrameLayout(this);
+    panelHolder.setBackgroundColor(PANEL);
+    panelHolder.setVisibility(View.GONE);
+    bottom.addView(panelHolder, new LinearLayout.LayoutParams(-1, -2));
+
+    LinearLayout tools = new LinearLayout(this);
+    tools.setGravity(Gravity.CENTER_VERTICAL);
+    tools.setBackgroundColor(BAR);
+    tools.setPadding(dp(6), dp(8), dp(6), dp(8));
+    iFocus = tool(tools, Views.IconView.FOCUS, () -> togglePanel("focus"));
+    iLut = tool(tools, Views.IconView.LUT, () -> togglePanel("lut"));
+    iLens = tool(tools, Views.IconView.LENS, () -> togglePanel("lens"));
+    FrameLayout recWrap = new FrameLayout(this);
+    GradientDrawable ring = new GradientDrawable(); ring.setShape(GradientDrawable.OVAL); ring.setColor(0); ring.setStroke(dp(3), Color.WHITE);
+    recWrap.setBackground(ring);
+    bRec = new TextView(this); bRec.setGravity(Gravity.CENTER); bRec.setTextColor(Color.WHITE);
+    recWrap.addView(bRec, new FrameLayout.LayoutParams(dp(46), dp(46), Gravity.CENTER));
+    recWrap.setOnClickListener(v -> toggleRec());
+    bRec.setOnClickListener(v -> toggleRec());
+    tools.addView(recWrap, new LinearLayout.LayoutParams(dp(66), dp(66)));
+    iEv = tool(tools, Views.IconView.EV, () -> togglePanel("ev")); iEv.setBadge("A");
+    iAe = tool(tools, Views.IconView.AE, () -> { aeLock = !aeLock; applyManual(); updateParams(); toast(aeLock ? "Exposição travada" : "Exposição automática"); });
+    iAe.setBadge("A");
+    iGuides = tool(tools, Views.IconView.GUIDES, () -> togglePanel("guides"));
+    bottom.addView(tools, new LinearLayout.LayoutParams(-1, -2));
+    pageCamera.addView(bottom, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
+
+    pageMedia = buildMediaPage();
+    pageLive = buildLivePage();
+    pageSettings = buildSettingsPage();
+    for (View p : new View[]{pageMedia, pageLive, pageSettings}) {
+      FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(-1, -1); lp.bottomMargin = dp(64);
+      p.setVisibility(View.GONE);
+      root.addView(p, lp);
+    }
+
+    setContentView(root);
+    applyOverlayPrefs();
+    updateParams(); updateRecButton(); updateTop(); showPage(0);
   }
 
-  // ---------- painel de ajuste ----------
-  void openPanel(String key) {
+  Views.IconView tool(LinearLayout row, int type, Runnable r) {
+    Views.IconView v = new Views.IconView(this, type);
+    v.setOnClickListener(x -> r.run());
+    row.addView(v, new LinearLayout.LayoutParams(0, dp(48), 1));
+    return v;
+  }
+
+  void showPage(int p) {
+    page = p;
+    pageCamera.setVisibility(p == 0 ? View.VISIBLE : View.INVISIBLE);
+    pageMedia.setVisibility(p == 1 ? View.VISIBLE : View.GONE);
+    pageLive.setVisibility(p == 2 ? View.VISIBLE : View.GONE);
+    pageSettings.setVisibility(p == 3 ? View.VISIBLE : View.GONE);
+    for (int i = 0; i < navBar.getChildCount(); i++) {
+      LinearLayout cell = (LinearLayout) navBar.getChildAt(i);
+      boolean on = i == p;
+      ((Views.IconView) cell.getChildAt(0)).setColor(on ? ACC : DIM);
+      ((TextView) cell.getChildAt(1)).setTextColor(on ? ACC : DIM);
+      cell.setBackground(on ? round(0x22FFB020, 12) : null);
+    }
+    if (p == 1) loadMedia();
+    if (p == 2) buildLive();
+    if (p == 3) buildSettings("");
+  }
+
+  boolean onPreviewTouch(View v, MotionEvent e) {
+    if (cam == null) return true;
+    if (e.getPointerCount() > 1) {
+      try { cam.setZoom(e); zoom = cam.getZoom(); updateParams(); } catch (Throwable ignored) { }
+      return true;
+    }
+    if (e.getAction() == MotionEvent.ACTION_DOWN) downX = e.getX();
+    if (e.getAction() == MotionEvent.ACTION_UP) {
+      float dx = e.getX() - downX;
+      long dt = e.getEventTime() - e.getDownTime();
+      if (recording && pb("dim", true) && dt < 600 && Math.abs(dx) > dp(60)) { setDim(dx > 0); return true; }
+      if (dt < 300 && Math.abs(dx) < dp(12)) {
+        if (openPanel != null) { closePanel(); return true; }
+        if (focus == null) { try { cam.tapToFocus(v, e); } catch (Throwable ignored) { } }
+        overlay.focusAt(e.getX(), e.getY());
+        if (baseFilter != null && pf("blur", 0f) > 0f) {
+          baseFilter.setFocusPoint(e.getX() / v.getWidth(), 1f - e.getY() / v.getHeight());
+        }
+      }
+    }
+    return true;
+  }
+
+  void toggleTorch() {
     if (cam == null) return;
-    sel = key;
-    pChips.removeAllViews(); seekFn = null;
-    pSeekRow.setVisibility(View.GONE); pAuto.setVisibility(View.GONE); pChipsScroll.setVisibility(View.VISIBLE);
-    String title = key;
-    switch (key) {
-      case "fps": {
-        title = "QUADROS POR SEGUNDO";
-        for (int f : new int[]{24, 25, 30, 60}) addChip(f + " fps", f == fps, () -> {
-          if (f == fps) return;
-          int old = fps; fps = f; sp.edit().putInt("fps", f).apply();
-          if (stream.isStreaming() || stream.isRecording()) { fps = old; toast("Pare a gravação/live antes."); return; }
-          restartCamera(); openPanel("fps");
-        });
-        break;
-      }
-      case "shutter": {
-        title = "OBTURADOR";
-        if (!manualSensor || expRange == null) { unsupported("obturador manual"); return; }
-        final long max = Math.min(expRange.getUpper(), 1_000_000_000L / fps), min = Math.max(expRange.getLower(), 1_000_000_000L / 8000);
-        for (int d : new int[]{24, 30, 48, 50, 60, 100, 120, 125, 250, 500, 1000, 2000, 4000}) {
-          long ns = 1_000_000_000L / d;
-          if (ns < min || ns > max) continue;
-          addChip("1/" + d, shutterNs != null && Math.abs(shutterNs - ns) < ns / 50, () -> { shutterNs = ns; applyManual(); openPanel("shutter"); });
-        }
-        setupSeek(true, min, max, shutterNs != null ? shutterNs : (lastExp != null ? lastExp : max / 2),
-            v -> { shutterNs = (long) v; applyManual(); });
-        showAuto(shutterNs == null, () -> { shutterNs = null; applyManual(); openPanel("shutter"); });
-        break;
-      }
-      case "iso": {
-        title = "ISO";
-        if (!manualSensor || isoRange == null) { unsupported("ISO manual"); return; }
-        for (int v : new int[]{50, 100, 200, 400, 800, 1600, 3200, 6400}) {
-          if (v < isoRange.getLower() || v > isoRange.getUpper()) continue;
-          addChip(String.valueOf(v), iso != null && iso == v, () -> { iso = v; applyManual(); openPanel("iso"); });
-        }
-        setupSeek(true, isoRange.getLower(), isoRange.getUpper(), iso != null ? iso : (lastIso != null ? lastIso : 400),
-            v -> { iso = (int) Math.round(v); applyManual(); });
-        showAuto(iso == null, () -> { iso = null; applyManual(); openPanel("iso"); });
-        break;
-      }
-      case "ev": {
-        title = "EXPOSIÇÃO";
-        if (evRange == null || evRange.getLower().equals(evRange.getUpper())) { unsupported("compensação de exposição"); return; }
-        setupSeek(false, evRange.getLower(), evRange.getUpper(), ev, v -> { ev = (int) Math.round(v); applyManual(); });
-        showAuto(ev == 0, () -> { ev = 0; applyManual(); openPanel("ev"); });
-        break;
-      }
-      case "wb": {
-        title = "BALANÇO DE BRANCO";
-        for (int i = 0; i < AWB_NAMES.length; i++) {
-          final int ix = i;
-          addChip(AWB_NAMES[i], awbIdx == i, () -> { awbIdx = ix; applyManual(); openPanel("wb"); });
-        }
-        break;
-      }
-      case "focus": {
-        title = "FOCO";
-        if (minFocus <= 0f) { unsupported("foco manual"); return; }
-        setupSeek(false, 0, minFocus, focus != null ? focus : 0f, v -> { focus = (float) v; applyManual(); });
-        showAuto(focus == null, () -> { focus = null; applyManual(); openPanel("focus"); });
-        pAuto.setText("AF");
-        break;
-      }
-      case "zoom": {
-        title = "ZOOM";
-        if (zoomRange == null || zoomRange.getUpper() <= zoomRange.getLower()) { unsupported("zoom"); return; }
-        for (float z : new float[]{1f, 2f, 3f, 5f, 10f}) {
-          if (z < zoomRange.getLower() || z > zoomRange.getUpper()) continue;
-          addChip((int) z + "x", Math.abs(zoom - z) < 0.05f, () -> { setZoom(z); openPanel("zoom"); });
-        }
-        setupSeek(zoomRange.getLower() > 0, zoomRange.getLower(), zoomRange.getUpper(), zoom, v -> setZoom((float) v));
-        break;
-      }
-      case "look": {
-        title = "LOOK";
-        boolean usingLut = lutName != null && !lutName.isEmpty();
-        for (int i = 0; i < LOOKS.length; i++) {
-          final int ix = i;
-          addChip(LOOKS[i], !usingLut && look == i, () -> {
-            look = ix; lutName = ""; sp.edit().putInt("look", ix).putString("lut", "").apply(); applyLook(false); openPanel("look");
-          });
-        }
-        for (String n : lutNames()) {
-          TextView c = addChip("LUT · " + n, n.equals(lutName), () -> {
-            lutName = n; sp.edit().putString("lut", n).apply(); applyLook(true); openPanel("look");
-          });
-          c.setOnLongClickListener(v -> {
-            new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert).setTitle("Excluir a LUT " + n + "?")
-                .setPositiveButton("Excluir", (d, w) -> {
-                  lutFile(n).delete();
-                  if (n.equals(lutName)) { lutName = ""; sp.edit().putString("lut", "").apply(); applyLook(false); }
-                  openPanel("look");
-                }).setNegativeButton("Cancelar", null).show();
-            return true;
-          });
-        }
-        TextView add = addChip("+ Instalar LUT", false, this::pickLut);
-        add.setTextColor(ACC);
-        setupSeek(false, 0, 1, amt, v -> {
-          amt = (float) v; sp.edit().putFloat("amt", amt).apply(); if (filter != null) filter.setAmount(amt);
-        });
-        break;
-      }
-    }
-    pTitle.setText(title);
-    panel.setVisibility(View.VISIBLE);
-    updateItems();
+    try { if (torch) cam.disableLantern(); else cam.enableLantern(); torch = !torch; } catch (Throwable e) { toast("Sem lanterna nesta câmera."); }
+    iTorch.setActive(torch);
   }
 
-  void unsupported(String what) {
-    toast("Este celular não libera " + what + " para apps.");
-    closePanel();
+  void switchCamera(String id) {
+    if (cam == null) return;
+    try { if (id == null) cam.switchCamera(); else cam.openCameraId(id); } catch (Throwable e) { toast("Não deu para trocar de câmera."); }
+    shutterNs = null; iso = null; focus = null; zoom = 1f; torch = false; iTorch.setActive(false);
+    ui.postDelayed(this::afterCameraOpen, 900);
   }
 
-  void closePanel() { sel = null; panel.setVisibility(View.GONE); updateItems(); }
-
-  void setZoom(float z) {
-    if (zoomRange == null) return;
-    zoom = Math.max(zoomRange.getLower(), Math.min(zoomRange.getUpper(), z));
-    try { cam.setZoom(zoom); } catch (Throwable ignored) { }
-    updateItems();
-  }
-
-  TextView addChip(String label, boolean on, Runnable r) {
-    TextView c = chip(label, on);
-    c.setOnClickListener(v -> r.run());
-    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2); lp.rightMargin = dp(6);
-    pChips.addView(c, lp);
-    return c;
-  }
-
-  interface Val { void v(double x); }
-
-  void setupSeek(boolean log, double min, double max, double cur, Val val) {
-    pSeekRow.setVisibility(View.VISIBLE);
-    final double mn = log ? Math.max(min, 1e-9) : min;
-    seekFn = pos -> {
-      double t = pos / 1000.0;
-      double v = log ? mn * Math.pow(max / mn, t) : mn + (max - mn) * t;
-      val.v(v);
-      updateItems();
-    };
-    double t = max <= mn ? 0 : (log ? Math.log(Math.max(cur, mn) / mn) / Math.log(max / mn) : (cur - mn) / (max - mn));
-    pSeek.setProgress((int) Math.round(Math.max(0, Math.min(1, t)) * 1000));
-  }
-
-  void showAuto(boolean on, Runnable r) {
-    pAuto.setVisibility(View.VISIBLE); pAuto.setText("AUTO");
-    styleChip(pAuto, on);
-    pAuto.setOnClickListener(v -> r.run());
-  }
-
-  // ---------- textos ----------
-  String itemValue(String k) {
-    switch (k) {
-      case "fps": return String.valueOf(fps);
-      case "shutter": return shutterNs == null ? "AUTO" : fmtShutter(shutterNs);
-      case "iso": return iso == null ? "AUTO" : String.valueOf(iso);
-      case "ev": return ev == 0 ? "0" : (ev > 0 ? "+" + ev : String.valueOf(ev));
-      case "wb": return AWB_SHORT[awbIdx];
-      case "focus": return focus == null ? "AF" : (focus < 0.01f ? "∞" : String.format(Locale.US, "%.2fm", 1f / focus));
-      case "zoom": return String.format(Locale.US, "%.1fx", zoom);
-      case "look": return lookName();
-    }
-    return "";
-  }
-
-  static String fmtShutter(long ns) {
+  String shutterText(long ns) {
+    if ("angle".equals(ps("shmode", "speed"))) return Math.round(360.0 * fps() * ns / 1e9) + "°";
     double s = ns / 1e9;
-    return s >= 0.4 ? String.format(Locale.US, "%.1fs", s) : "1/" + Math.round(1 / s);
+    return s >= 0.4 ? String.format(Locale.US, "%.1f\"", s) : "1/" + Math.round(1 / s);
   }
 
-  boolean isManual(String k) {
+  String paramValue(String k) {
     switch (k) {
-      case "shutter": return shutterNs != null;
-      case "iso": return iso != null;
-      case "ev": return ev != 0;
-      case "wb": return awbIdx != 0;
-      case "focus": return focus != null;
-      case "zoom": return zoom > 1.01f;
-      case "look": return look != 0 || (lutName != null && !lutName.isEmpty());
-      case "fps": return fps >= 50;
+      case "lens": return focalEq > 0 ? Math.round(focalEq * zoom) + "mm" : String.format(Locale.US, "%.1fx", zoom);
+      case "fps": return String.valueOf(fps());
+      case "shutter": return shutterText(shutterNs != null ? shutterNs : (lastExp != null ? lastExp : 1_000_000_000L / (2L * fps())));
+      case "iris": return fNumber > 0 ? String.format(Locale.US, "f%.1f", fNumber).replace('.', ',') : "—";
+      case "iso": return String.valueOf(iso != null ? iso : (lastIso != null ? lastIso : 0));
+      case "wb": return wbK != null ? wbK + "K" : "AUTO";
+      case "tint": return String.valueOf(tint);
+      default: return "";
     }
-    return false;
   }
 
-  static final String[][] ITEMS = {{"fps", "FPS"}, {"shutter", "OBTURADOR"}, {"iso", "ISO"}, {"ev", "EXPOSIÇÃO"},
-      {"wb", "BAL. BRANCO"}, {"focus", "FOCO"}, {"zoom", "ZOOM"}, {"look", "LOOK"}};
-
-  void updateItems() {
-    for (int i = 0; i < items.getChildCount(); i++) {
-      View v = items.getChildAt(i);
-      String k = (String) v.getTag();
-      TextView val = v.findViewWithTag("v");
-      val.setText(itemValue(k));
-      val.setTextColor(isManual(k) ? ACC : WHITE);
-      v.setBackgroundColor(k.equals(sel) ? 0x22FFFFFF : 0);
+  boolean paramAuto(String k) {
+    switch (k) {
+      case "shutter": return shutterNs == null;
+      case "iso": return iso == null;
+      case "wb": return wbK == null;
+      default: return false;
     }
-    if (pValue != null && sel != null) pValue.setText(itemValue(sel));
-    if (tLook != null) tLook.setText(lookName());
-    if ("shutter".equals(sel) && shutterNs != null) pValue.setText(fmtShutter(shutterNs) + "  ·  " + Math.round(360.0 * fps * shutterNs / 1e9) + "°");
-    if ("look".equals(sel)) pValue.setText(Math.round(amt * 100) + "%");
   }
 
-  void updateFormat() {
+  void updateParams() {
+    if (paramRow == null) return;
+    for (int i = 0; i < paramRow.getChildCount(); i++) {
+      View cell = paramRow.getChildAt(i);
+      String k = (String) cell.getTag();
+      TextView v = cell.findViewWithTag("v");
+      TextView a = cell.findViewWithTag("a");
+      v.setText(paramValue(k));
+      a.setVisibility(paramAuto(k) ? View.VISIBLE : View.GONE);
+      boolean sel = k.equals(openPanel);
+      cell.setBackground(sel ? round(Views.BLUE, 6) : null);
+      v.setTextColor("iris".equals(k) ? 0xFF9AA0AC : INK);
+    }
+    iEv.setBadge(ev == 0 ? "A" : evText());
+    iAe.setBadge(aeLock ? "L" : "A");
+    iAe.setActive(aeLock);
+    iLut.setActive(pb("lookOn", true) && (pi("look", 0) != 0 || !ps("lut", "").isEmpty()));
+    iFocus.setActive(focus != null || pf("blur", 0f) > 0);
+    iGuides.setActive(pf("guide", 0f) > 0);
+  }
+
+  String evText() {
+    double st = evStep != null ? evStep.doubleValue() : 1.0 / 3;
+    double v = ev * st;
+    return (v > 0 ? "+" : "") + String.format(Locale.US, "%.1f", v).replace('.', ',');
+  }
+
+  void updateTop() {
     if (tFormat == null) return;
-    String r = res == 2160 ? "4K" : res + "p";
-    tFormat.setText(r + " " + fps + (vert ? " · V" : ""));
+    int r = res();
+    tFormat.setText((r == 2160 ? "4K" : r == 720 ? "HD" : "FHD") + "\n" + (vert() ? "9:16" : "16:9"));
   }
 
-  void updateButtons() {
-    boolean live = isLive();
-    bRec.setBackground(circle(recording ? 0xFF7A1010 : REC, recording ? 10 : 100));
-    bRec.setText(recording ? "■" : "");
-    bLive.setBackground(round(live ? REC : 0x33FFFFFF, 22));
-    bLive.setText(live ? "AO VIVO" : "LIVE");
-    tLive.setVisibility(live ? View.VISIBLE : View.GONE);
+  void updateRecButton() {
+    GradientDrawable g = new GradientDrawable();
+    g.setColor(recording ? REC : 0xFF8B0F14);
+    if (recording) g.setCornerRadius(dp(8)); else g.setShape(GradientDrawable.OVAL);
+    bRec.setBackground(g);
+    tLive.setVisibility(isLive() ? View.VISIBLE : View.GONE);
   }
 
-  void updateStatus() {
+  void updateLiveStatus() {
     StringBuilder s = new StringBuilder();
     for (int i = 0; i < DESTS.length; i++) if (destActive[i]) {
-      if (s.length() > 0) s.append("   ");
+      if (s.length() > 0) s.append("  ·  ");
       s.append(DESTS[i][0]).append(": ").append(destState[i]);
     }
-    if (s.length() > 0 && liveBitrate > 0) s.append(String.format(Locale.US, "   %.1f Mbps", liveBitrate / 1e6));
+    if (s.length() > 0 && liveBitrate > 0) s.append(String.format(Locale.US, "  ·  %.1f Mb/s", liveBitrate / 1e6));
     tStatus.setText(s.toString());
-    tStatus.setVisibility(s.length() > 0 ? View.VISIBLE : View.GONE);
+    tStatus.setVisibility(s.length() > 0 && pb("livestatus", true) ? View.VISIBLE : View.GONE);
+    updateRecButton();
+    if (page == 2 && liveStatusView != null) liveStatusView.setText(s.length() > 0 ? s.toString() : "Fora do ar");
   }
 
   final Runnable ticker = new Runnable() {
     @Override public void run() {
-      if (tClock != null) {
-        int f = Math.max(1, fps);
-        if (recording) {
-          tClock.setText(tc(SystemClock.elapsedRealtime() - recStart, f)); tClock.setTextColor(REC);
-        } else {
-          java.util.Calendar c = java.util.Calendar.getInstance();
-          long ms = ((c.get(java.util.Calendar.HOUR_OF_DAY) * 60L + c.get(java.util.Calendar.MINUTE)) * 60 + c.get(java.util.Calendar.SECOND)) * 1000 + c.get(java.util.Calendar.MILLISECOND);
-          tClock.setText(tc(ms, f)); tClock.setTextColor(WHITE);
-        }
-        if (isLive()) { tLive.setText("AO VIVO " + tc(SystemClock.elapsedRealtime() - liveStart, f).substring(0, 8)); updateStatus(); }
-      }
-      ui.postDelayed(this, 100);
+      int f = Math.max(1, fps());
+      if (recording) { tTime.setText(tc(SystemClock.elapsedRealtime() - recStart, f)); tTime.setTextColor(REC); }
+      else if ("clock".equals(ps("tcmode", "rec"))) {
+        java.util.Calendar c = java.util.Calendar.getInstance();
+        long ms = ((c.get(java.util.Calendar.HOUR_OF_DAY) * 60L + c.get(java.util.Calendar.MINUTE)) * 60 + c.get(java.util.Calendar.SECOND)) * 1000 + c.get(java.util.Calendar.MILLISECOND);
+        tTime.setText(tc(ms, f)); tTime.setTextColor(INK);
+      } else { tTime.setText("00:00:00:00"); tTime.setTextColor(INK); }
+      if (isLive()) { tLive.setText("AO VIVO " + tc(SystemClock.elapsedRealtime() - liveStart, f).substring(0, 8)); updateLiveStatus(); }
+      if (paramRow != null && (shutterNs == null || iso == null)) updateParams();
+      if ("info".equals(openPanel)) updateInfoPanel();
+      ui.postDelayed(this, 250);
     }
   };
 
@@ -912,166 +1100,769 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     return String.format(Locale.US, "%02d:%02d:%02d:%02d", s / 3600, (s / 60) % 60, s % 60, fr);
   }
 
-  // ---------- montagem da tela ----------
-  void buildUi() {
-    root = new FrameLayout(this);
-    root.setBackgroundColor(Color.BLACK);
-    surface = new SurfaceView(this);
-    surface.getHolder().addCallback(this);
-    root.addView(surface, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
-    grid = new GridView(this);
-    root.addView(grid, new FrameLayout.LayoutParams(-1, -1));
+  // =====================================================================
+  // PAINÉIS (régua + presets)
+  // =====================================================================
+  void togglePanel(String k) {
+    if (k.equals(openPanel)) closePanel(); else showPanel(k);
+  }
 
-    // toque: foco e pinça de zoom
-    surface.setOnTouchListener((v, e) -> {
-      if (cam == null) return true;
-      if (e.getPointerCount() > 1) {
-        try { cam.setZoom(e); zoom = cam.getZoom(); updateItems(); } catch (Throwable ignored) { }
-      } else if (e.getAction() == MotionEvent.ACTION_UP && e.getEventTime() - e.getDownTime() < 300) {
-        if (sel != null) { closePanel(); return true; }
-        if (focus == null) { try { cam.tapToFocus(v, e); } catch (Throwable ignored) { } }
-        grid.focusAt(e.getX(), e.getY());
-      }
-      return true;
-    });
+  void closePanel() { openPanel = null; panelHolder.removeAllViews(); panelHolder.setVisibility(View.GONE); updateParams(); }
 
-    // barra superior
-    LinearLayout top = new LinearLayout(this);
-    top.setGravity(Gravity.CENTER_VERTICAL);
-    top.setBackgroundColor(BAR);
-    top.setPadding(dp(6), dp(4), dp(10), dp(4));
-    TextView bSet = iconBtn("⚙"); bSet.setOnClickListener(v -> showSettings());
-    top.addView(bSet);
-    top.addView(info("FORMATO", tFormat = text("", 14, WHITE)));
-    top.addView(info("LOOK", tLook = text("", 14, WHITE)));
-    tClock = text("00:00:00:00", 21, WHITE); tClock.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
-    tClock.setGravity(Gravity.CENTER);
-    top.addView(tClock, new LinearLayout.LayoutParams(0, -2, 1));
-    tLive = text("AO VIVO", 13, Color.WHITE); tLive.setBackground(round(REC, 6)); tLive.setPadding(dp(8), dp(3), dp(8), dp(3));
-    tLive.setVisibility(View.GONE);
-    top.addView(tLive);
-    bTorch = iconBtn("⚡");
-    bTorch.setOnClickListener(v -> {
-      if (cam == null) return;
-      try { if (torch) cam.disableLantern(); else cam.enableLantern(); torch = !torch; } catch (Throwable e) { toast("Sem lanterna nesta câmera."); }
-      bTorch.setTextColor(torch ? ACC : WHITE);
-    });
-    top.addView(bTorch);
-    root.addView(top, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
+  interface F { double f(double x); }
+  interface Set { void s(double v); }
+  interface Fmt { String f(double v); }
 
-    tStatus = text("", 13, OK);
-    tStatus.setBackground(round(0xCC000000, 8));
-    tStatus.setPadding(dp(10), dp(6), dp(10), dp(6));
-    tStatus.setVisibility(View.GONE);
-    FrameLayout.LayoutParams slp = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
-    slp.topMargin = dp(56);
-    root.addView(tStatus, slp);
-
-    // coluna da direita
-    LinearLayout right = vbox();
-    right.setGravity(Gravity.CENTER_HORIZONTAL);
-    right.setPadding(dp(8), dp(8), dp(8), dp(8));
-    TextView bSwitch = iconBtn("⟲");
-    bSwitch.setOnClickListener(v -> {
-      if (cam == null) return;
-      try { cam.switchCamera(); } catch (Throwable e) { toast("Não deu para trocar de câmera."); }
-      shutterNs = null; iso = null; focus = null; zoom = 1f; torch = false; bTorch.setTextColor(WHITE);
-      ui.postDelayed(this::afterCameraOpen, 900);
-    });
-    right.addView(bSwitch);
-    bRec = new TextView(this); bRec.setGravity(Gravity.CENTER); bRec.setTextColor(Color.WHITE); bRec.setTextSize(20);
-    FrameLayout recWrap = new FrameLayout(this);
-    recWrap.setBackground(ring());
-    recWrap.setPadding(dp(6), dp(6), dp(6), dp(6));
-    recWrap.addView(bRec, new FrameLayout.LayoutParams(dp(54), dp(54), Gravity.CENTER));
-    bRec.setOnClickListener(v -> toggleRec());
-    LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-2, -2); rlp.topMargin = dp(16); rlp.bottomMargin = dp(16);
-    right.addView(recWrap, rlp);
-    bLive = text("LIVE", 12, Color.WHITE); bLive.setGravity(Gravity.CENTER);
-    bLive.setTypeface(Typeface.DEFAULT_BOLD);
-    bLive.setPadding(dp(10), dp(8), dp(10), dp(8));
-    bLive.setOnClickListener(v -> showLiveDialog());
-    right.addView(bLive, new LinearLayout.LayoutParams(dp(66), -2));
-    FrameLayout.LayoutParams rp = new FrameLayout.LayoutParams(-2, -2, Gravity.END | Gravity.CENTER_VERTICAL);
-    root.addView(right, rp);
-
-    // painel + barra inferior
-    LinearLayout bottom = vbox();
-    panel = vbox(); panel.setBackgroundColor(0xEE121214); panel.setPadding(dp(14), dp(10), dp(14), dp(10));
-    panel.setVisibility(View.GONE);
-    LinearLayout ph = new LinearLayout(this); ph.setGravity(Gravity.CENTER_VERTICAL);
-    pTitle = text("", 13, WHITE); pTitle.setTypeface(Typeface.DEFAULT_BOLD);
-    ph.addView(pTitle);
-    pValue = text("", 13, ACC); pValue.setPadding(dp(12), 0, 0, 0);
-    ph.addView(pValue, new LinearLayout.LayoutParams(0, -2, 1));
-    pAuto = chip("AUTO", false);
-    ph.addView(pAuto);
-    TextView pX = chip("✕", false); pX.setOnClickListener(v -> closePanel());
-    LinearLayout.LayoutParams xl = new LinearLayout.LayoutParams(-2, -2); xl.leftMargin = dp(8);
-    ph.addView(pX, xl);
-    panel.addView(ph);
-    pChipsScroll = new HorizontalScrollView(this); pChipsScroll.setHorizontalScrollBarEnabled(false);
-    pChips = new LinearLayout(this);
-    pChipsScroll.addView(pChips);
-    LinearLayout.LayoutParams cl = new LinearLayout.LayoutParams(-1, -2); cl.topMargin = dp(8);
-    panel.addView(pChipsScroll, cl);
-    pSeekRow = new LinearLayout(this); pSeekRow.setGravity(Gravity.CENTER_VERTICAL);
-    TextView minus = chip("−", false), plus = chip("+", false);
-    pSeek = new SeekBar(this); pSeek.setMax(1000);
-    pSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-      @Override public void onProgressChanged(SeekBar s, int p, boolean fromUser) { if (fromUser && seekFn != null) seekFn.set(p); }
-      @Override public void onStartTrackingTouch(SeekBar s) { }
-      @Override public void onStopTrackingTouch(SeekBar s) { }
-    });
-    minus.setOnClickListener(v -> { pSeek.setProgress(Math.max(0, pSeek.getProgress() - 10)); if (seekFn != null) seekFn.set(pSeek.getProgress()); });
-    plus.setOnClickListener(v -> { pSeek.setProgress(Math.min(1000, pSeek.getProgress() + 10)); if (seekFn != null) seekFn.set(pSeek.getProgress()); });
-    pSeekRow.addView(minus);
-    pSeekRow.addView(pSeek, new LinearLayout.LayoutParams(0, dp(44), 1));
-    pSeekRow.addView(plus);
-    LinearLayout.LayoutParams sl = new LinearLayout.LayoutParams(-1, -2); sl.topMargin = dp(8);
-    panel.addView(pSeekRow, sl);
-    bottom.addView(panel, new LinearLayout.LayoutParams(-1, -2));
-
-    HorizontalScrollView hs = new HorizontalScrollView(this);
-    hs.setHorizontalScrollBarEnabled(false);
-    hs.setFillViewport(true);
-    hs.setBackgroundColor(BAR);
-    items = new LinearLayout(this);
-    for (String[] it : ITEMS) {
-      LinearLayout cell = vbox(); cell.setGravity(Gravity.CENTER);
-      cell.setPadding(dp(10), dp(6), dp(10), dp(6));
-      cell.setTag(it[0]);
-      cell.setMinimumWidth(dp(84));
-      cell.addView(text(it[1], 10, DIM));
-      TextView val = text("—", 16, WHITE); val.setTypeface(Typeface.DEFAULT_BOLD); val.setTag("v");
-      cell.addView(val);
-      cell.setOnClickListener(v -> { if (it[0].equals(sel)) closePanel(); else openPanel(it[0]); });
-      items.addView(cell, new LinearLayout.LayoutParams(-2, -1, 1));
+  /** Painel padrão: régua com agulha. */
+  LinearLayout rulerPanel(boolean log, double min, double max, double cur, boolean isAuto, Fmt fmt,
+                          String[] scaleLabels, double[] scaleVals, Set onSet) {
+    LinearLayout box = vbox();
+    final double mn = log ? Math.max(min, 1e-9) : min;
+    final Views.RulerView rv = new Views.RulerView(this);
+    F toPos = v -> max <= mn ? 0 : (log ? Math.log(Math.max(v, mn) / mn) / Math.log(max / mn) : (v - mn) / (max - mn));
+    F toVal = p -> log ? mn * Math.pow(max / mn, p) : mn + (max - mn) * p;
+    if (scaleLabels != null) {
+      float[] ps = new float[scaleVals.length];
+      for (int i = 0; i < scaleVals.length; i++) ps[i] = (float) toPos.f(scaleVals[i]);
+      rv.setScale(scaleLabels, ps);
     }
-    hs.addView(items, new FrameLayout.LayoutParams(-1, -2));
-    bottom.addView(hs, new LinearLayout.LayoutParams(-1, dp(56)));
-    root.addView(bottom, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
-
-    setContentView(root);
-    updateFormat(); updateItems(); updateButtons();
+    rv.setPos((float) toPos.f(cur));
+    rv.setValue(fmt.f(cur), isAuto);
+    rv.setListener(p -> { double v = toVal.f(p); onSet.s(v); rv.setValue(fmt.f(v), false); updateParams(); });
+    box.addView(rv, new LinearLayout.LayoutParams(-1, dp(84)));
+    return box;
   }
 
-  View info(String label, TextView value) {
-    LinearLayout l = vbox();
-    l.setPadding(dp(8), 0, dp(8), 0);
-    l.addView(text(label, 9, DIM));
-    value.setTypeface(Typeface.DEFAULT_BOLD);
-    l.addView(value);
-    return l;
+  LinearLayout presetRow(LinearLayout parent) {
+    LinearLayout row = new LinearLayout(this); row.setGravity(Gravity.CENTER_VERTICAL);
+    row.setPadding(dp(8), 0, dp(8), dp(8));
+    HorizontalScrollView hs = new HorizontalScrollView(this); hs.setHorizontalScrollBarEnabled(false);
+    LinearLayout chips = new LinearLayout(this); chips.setGravity(Gravity.CENTER_VERTICAL);
+    chips.setTag("chips");
+    hs.addView(chips);
+    row.addView(hs, new LinearLayout.LayoutParams(0, -2, 1));
+    parent.addView(row);
+    return row;
   }
 
-  TextView iconBtn(String s) {
-    TextView t = text(s, 22, WHITE);
-    t.setGravity(Gravity.CENTER);
-    t.setMinWidth(dp(44)); t.setMinHeight(dp(44));
-    return t;
+  LinearLayout chipsOf(LinearLayout row) { return (LinearLayout) row.findViewWithTag("chips"); }
+
+  TextView addPreset(LinearLayout row, String label, boolean on, Runnable r) {
+    TextView c = chip(label, on);
+    c.setOnClickListener(v -> r.run());
+    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2); lp.rightMargin = dp(6);
+    chipsOf(row).addView(c, lp);
+    return c;
   }
 
+  void addIconPreset(LinearLayout row, int icon, boolean on, Runnable r) {
+    Views.IconView v = new Views.IconView(this, icon);
+    v.setActive(on);
+    v.setBackground(round(on ? 0x332F8CFF : 0, 8));
+    v.setOnClickListener(x -> r.run());
+    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(48), dp(40)); lp.rightMargin = dp(4);
+    chipsOf(row).addView(v, lp);
+  }
+
+  void addAuto(LinearLayout row, boolean on, Runnable r) {
+    TextView a = text("AUTO", 13, on ? Color.WHITE : INK);
+    a.setTypeface(Typeface.DEFAULT_BOLD); a.setGravity(Gravity.CENTER);
+    a.setBackground(round(on ? Views.BLUE : CHIP, 6));
+    a.setPadding(dp(14), dp(10), dp(14), dp(10));
+    a.setOnClickListener(v -> r.run());
+    row.addView(a);
+  }
+
+  void showPanel(String k) {
+    if (cam == null && !k.equals("guides") && !k.equals("lut") && !k.equals("info")) return;
+    openPanel = k;
+    panelHolder.removeAllViews();
+    View content = null;
+    switch (k) {
+      case "fps": {
+        LinearLayout box = vbox(); box.setPadding(0, dp(10), 0, 0);
+        TextView t = text("Quadros por segundo  ·  " + res() + "p", 13, DIM); t.setPadding(dp(12), 0, 0, dp(8)); box.addView(t);
+        LinearLayout row = presetRow(box);
+        for (int f : new int[]{24, 25, 30, 50, 60}) addPreset(row, f + " fps", f == fps(), () -> {
+          if (f == fps()) return;
+          if (stream.isRecording() || isLive()) { toast("Pare a gravação/live antes."); return; }
+          put("fps", f); shutterNs = null; restartCamera(); showPanel("fps");
+        });
+        content = box; break;
+      }
+      case "shutter": {
+        if (!manualSensor || expRange == null) { unsupported("obturador manual"); return; }
+        long frame = 1_000_000_000L / fps();
+        double min = Math.max(expRange.getLower(), 1_000_000_000L / 8000), max = Math.min(expRange.getUpper(), frame);
+        long cur = shutterNs != null ? shutterNs : (lastExp != null ? lastExp : frame / 2);
+        int[] dens = {30, 50, 60, 100, 120, 250, 500, 1000, 2000};
+        ArrayList<String> labs = new ArrayList<>(); ArrayList<Double> vals = new ArrayList<>();
+        for (int d : dens) { double ns = 1e9 / d; if (ns >= min && ns <= max) { labs.add("1/" + d); vals.add(ns); } }
+        double[] vv = new double[vals.size()]; for (int i = 0; i < vv.length; i++) vv[i] = vals.get(i);
+        LinearLayout box = rulerPanel(true, min, max, cur, shutterNs == null, v -> shutterText((long) v), labs.toArray(new String[0]), vv,
+            v -> { shutterNs = (long) v; applyManual(); });
+        LinearLayout row = presetRow(box);
+        int f = fps();
+        int[] pre = f >= 50 ? new int[]{f * 2, 120, 250} : new int[]{f * 2, 50, 60, 100};
+        for (int d : pre) {
+          long ns = 1_000_000_000L / d;
+          if (ns < min || ns > max) continue;
+          addPreset(row, "1/" + d + (d == f * 2 ? " (180°)" : ""), shutterNs != null && Math.abs(shutterNs - ns) < ns / 40, () -> { shutterNs = ns; applyManual(); showPanel("shutter"); });
+        }
+        addAuto(row, shutterNs == null, () -> { shutterNs = null; applyManual(); showPanel("shutter"); });
+        content = box; break;
+      }
+      case "iso": {
+        if (!manualSensor || isoRange == null) { unsupported("ISO manual"); return; }
+        int cur = iso != null ? iso : (lastIso != null ? lastIso : 400);
+        ArrayList<String> labs = new ArrayList<>(); ArrayList<Double> vals = new ArrayList<>();
+        for (int v : new int[]{50, 100, 200, 400, 800, 1600, 3200, 6400}) if (v >= isoRange.getLower() && v <= isoRange.getUpper()) { labs.add(String.valueOf(v)); vals.add((double) v); }
+        double[] vv = new double[vals.size()]; for (int i = 0; i < vv.length; i++) vv[i] = vals.get(i);
+        LinearLayout box = rulerPanel(true, isoRange.getLower(), isoRange.getUpper(), cur, iso == null, v -> String.valueOf(Math.round(v)),
+            labs.toArray(new String[0]), vv, v -> { iso = (int) Math.round(v); applyManual(); });
+        LinearLayout row = presetRow(box);
+        for (int v : new int[]{100, 200, 400, 800, 1600, 3200}) {
+          if (v < isoRange.getLower() || v > isoRange.getUpper()) continue;
+          addPreset(row, String.valueOf(v), iso != null && iso == v, () -> { iso = v; applyManual(); showPanel("iso"); });
+        }
+        addAuto(row, iso == null, () -> { iso = null; applyManual(); showPanel("iso"); });
+        content = box; break;
+      }
+      case "wb": {
+        int cur = wbK != null ? wbK : 5600;
+        LinearLayout box = rulerPanel(false, 2500, 10000, cur, wbK == null, v -> (Math.round(v / 50) * 50) + "K",
+            new String[]{"3000K", "4000K", "5000K", "6000K", "7000K", "8000K", "9000K"}, new double[]{3000, 4000, 5000, 6000, 7000, 8000, 9000},
+            v -> { wbK = (int) (Math.round(v / 50) * 50); applyManual(); });
+        LinearLayout row = presetRow(box);
+        int[] icons = {Views.IconView.CLOUD, Views.IconView.SHADE, Views.IconView.FLUO, Views.IconView.SUN, Views.IconView.BULB};
+        int[] ks = {6500, 7500, 4000, 5600, 3200};
+        for (int i = 0; i < icons.length; i++) {
+          final int kk = ks[i];
+          addIconPreset(row, icons[i], wbK != null && wbK == kk, () -> { wbK = kk; applyManual(); showPanel("wb"); });
+        }
+        Views.IconView lock = new Views.IconView(this, Views.IconView.LOCK);
+        lock.setActive(awbLock);
+        lock.setOnClickListener(v -> { awbLock = !awbLock; applyManual(); showPanel("wb"); toast(awbLock ? "Balanço de branco travado" : "Balanço de branco destravado"); });
+        row.addView(lock, new LinearLayout.LayoutParams(dp(44), dp(40)));
+        addAuto(row, wbK == null, () -> { wbK = null; applyManual(); showPanel("wb"); });
+        content = box; break;
+      }
+      case "tint": {
+        LinearLayout box = rulerPanel(false, -10, 10, tint, false, v -> String.valueOf(Math.round(v)),
+            new String[]{"-10", "-5", "0", "5", "10"}, new double[]{-10, -5, 0, 5, 10}, v -> { tint = (int) Math.round(v); applyBase(); });
+        LinearLayout row = presetRow(box);
+        chipsOf(row).addView(text("−  verde      ·      magenta  +", 12, DIM));
+        addAuto(row, tint == 0, () -> { tint = 0; applyBase(); showPanel("tint"); });
+        content = box; break;
+      }
+      case "ev": {
+        if (evRange == null || evRange.getLower().equals(evRange.getUpper())) { unsupported("compensação de exposição"); return; }
+        double st = evStep != null ? evStep.doubleValue() : 1.0 / 3;
+        LinearLayout box = rulerPanel(false, evRange.getLower(), evRange.getUpper(), ev, ev == 0,
+            v -> { double x = Math.round(v) * st; return (x > 0 ? "+" : "") + String.format(Locale.US, "%.1f", x).replace('.', ','); },
+            new String[]{"-2", "-1", "0", "+1", "+2"}, new double[]{-2 / st, -1 / st, 0, 1 / st, 2 / st},
+            v -> { ev = (int) Math.round(v); applyManual(); });
+        LinearLayout row = presetRow(box);
+        chipsOf(row).addView(text("Compensação de exposição (EV)", 12, DIM));
+        addAuto(row, ev == 0, () -> { ev = 0; applyManual(); showPanel("ev"); });
+        content = box; break;
+      }
+      case "iris": {
+        toast(fNumber > 0 ? String.format(Locale.US, "A abertura desta lente é fixa (f/%.1f). Para desfocar o fundo use FOCO → Desfoque de fundo.", fNumber) : "Abertura fixa nesta lente.");
+        openPanel = null; return;
+      }
+      case "lens": content = lensPanel(); break;
+      case "focus": content = focusPanel(); break;
+      case "lut": content = lutPanel(); break;
+      case "audio": content = audioPanel(); break;
+      case "guides": content = guidesPanel(); break;
+      case "info": content = infoPanel(); break;
+      default: break;
+    }
+    if (content == null) { openPanel = null; return; }
+    panelHolder.addView(content, new FrameLayout.LayoutParams(-1, -2));
+    panelHolder.setVisibility(View.VISIBLE);
+    updateParams();
+  }
+
+  void unsupported(String what) {
+    toast("Este celular não libera " + what + " para apps. Fica no automático.");
+    closePanel();
+  }
+
+  View lensPanel() {
+    LinearLayout box;
+    if (zoomRange != null && zoomRange.getUpper() > zoomRange.getLower()) {
+      float zmin = zoomRange.getLower(), zmax = Math.min(zoomRange.getUpper(), 30f);
+      ArrayList<String> labs = new ArrayList<>(); ArrayList<Double> vals = new ArrayList<>();
+      for (float z : new float[]{1f, 2f, 3f, 5f, 10f, 20f}) if (z >= zmin && z <= zmax) { labs.add((int) z + "x"); vals.add((double) z); }
+      double[] vv = new double[vals.size()]; for (int i = 0; i < vv.length; i++) vv[i] = vals.get(i);
+      box = rulerPanel(zmin > 0, zmin, zmax, zoom, false, v -> String.format(Locale.US, "%.1fx", v).replace('.', ','), labs.toArray(new String[0]), vv,
+          v -> { zoom = (float) v; try { cam.setZoom(zoom); } catch (Throwable ignored) { } });
+    } else {
+      box = vbox(); box.setPadding(0, dp(10), 0, 0);
+    }
+    LinearLayout row = presetRow(box);
+    String cur = String.valueOf(cam.getCurrentCameraId());
+    for (String[] l : lenses) {
+      addPreset(row, l[1], l[0].equals(cur), () -> {
+        if (stream.isRecording()) { toast("Pare a gravação para trocar de lente."); return; }
+        switchCamera(l[0]); ui.postDelayed(() -> showPanel("lens"), 1200);
+      });
+    }
+    if (lenses.isEmpty()) addPreset(row, "Trocar câmera", false, () -> switchCamera(null));
+    return box;
+  }
+
+  View focusPanel() {
+    LinearLayout box;
+    if (focus != null && minFocus > 0) {
+      box = rulerPanel(false, 0, minFocus, focus, false, v -> v < 0.01 ? "∞" : String.format(Locale.US, "%.2fm", 1 / v).replace('.', ','),
+          new String[]{"∞", "3m", "1m", "50cm"}, new double[]{0, 1 / 3.0, 1, 2},
+          v -> { focus = (float) v; applyManual(); });
+    } else {
+      box = vbox();
+      TextView t = text("Toque na imagem para focar. MF = foco manual.", 12, DIM); t.setPadding(dp(12), dp(10), 0, dp(6)); box.addView(t);
+    }
+    LinearLayout row = presetRow(box);
+    addPreset(row, "AF", focus == null, () -> { focus = null; applyManual(); showPanel("focus"); });
+    if (minFocus > 0) addPreset(row, "MF", focus != null, () -> { focus = lastFocus != null ? lastFocus : minFocus / 4; applyManual(); showPanel("focus"); });
+    chipsOf(row).addView(text("   Desfoque de fundo:  ", 12, DIM));
+    String[] names = {"Off", "Leve", "Médio", "Forte", "Máx"};
+    float[] vals = {0f, 0.3f, 0.55f, 0.8f, 1f};
+    float curB = pf("blur", 0f);
+    for (int i = 0; i < names.length; i++) {
+      final float bv = vals[i];
+      addPreset(row, names[i], Math.abs(curB - bv) < 0.05f, () -> {
+        put("blur", bv); applyBase(); showPanel("focus");
+        if (bv > 0) toast("Toque na pessoa/objeto para escolher o que fica nítido.");
+      });
+    }
+    if (curB > 0) {
+      LinearLayout row2 = presetRow(box);
+      chipsOf(row2).addView(text("Área nítida:  ", 12, DIM));
+      String[] rn = {"Pequena", "Média", "Grande"}; float[] rv = {0.12f, 0.2f, 0.32f};
+      float cr = pf("blurRadius", 0.2f);
+      for (int i = 0; i < rn.length; i++) { final float r = rv[i]; addPreset(row2, rn[i], Math.abs(cr - r) < 0.02f, () -> { put("blurRadius", r); applyBase(); showPanel("focus"); }); }
+    }
+    return box;
+  }
+
+  View lutPanel() {
+    LinearLayout box = vbox();
+    box.addView(rulerPanel(false, 0, 100, pf("amt", 1f) * 100, false, v -> "Intensidade " + Math.round(v) + "%",
+        new String[]{"0", "25", "50", "75", "100"}, new double[]{0, 25, 50, 75, 100},
+        v -> { put("amt", (float) (v / 100)); applyLook(false); }));
+    LinearLayout row = new LinearLayout(this); row.setGravity(Gravity.CENTER_VERTICAL); row.setPadding(dp(8), 0, dp(8), dp(10));
+    Views.IconView imp = new Views.IconView(this, Views.IconView.IMPORT);
+    imp.setOnClickListener(v -> pickLut());
+    row.addView(imp, new LinearLayout.LayoutParams(dp(44), dp(56)));
+    HorizontalScrollView hs = new HorizontalScrollView(this); hs.setHorizontalScrollBarEnabled(false);
+    LinearLayout cards = new LinearLayout(this);
+    hs.addView(cards);
+    String lut = ps("lut", ""); int look = pi("look", 0); boolean on = pb("lookOn", true);
+    for (int i = 0; i < LOOKS.length; i++) {
+      final int ix = i;
+      cards.addView(lutCard(LOOKS[i], LOOK_SW[i][0], LOOK_SW[i][1], on && lut.isEmpty() && look == i,
+          () -> { put("look", ix); put("lut", ""); put("lookOn", true); applyLook(false); showPanel("lut"); }, null));
+    }
+    for (String n : lutNames()) {
+      cards.addView(lutCard(n, 0xFF2A3348, 0xFF6C7FA8, on && n.equals(lut),
+          () -> { put("lut", n); put("lookOn", true); applyLook(true); showPanel("lut"); },
+          () -> confirmDeleteLut(n)));
+    }
+    TextView add = chip("+ Importar .cube", false); add.setOnClickListener(v -> pickLut());
+    LinearLayout.LayoutParams al = new LinearLayout.LayoutParams(-2, -2); al.leftMargin = dp(4); al.gravity = Gravity.CENTER_VERTICAL;
+    cards.addView(add, al);
+    row.addView(hs, new LinearLayout.LayoutParams(0, -2, 1));
+    TextView onb = text(on ? "ON" : "OFF", 13, Color.WHITE); onb.setTypeface(Typeface.DEFAULT_BOLD); onb.setGravity(Gravity.CENTER);
+    onb.setBackground(round(on ? Views.BLUE : CHIP, 6)); onb.setPadding(dp(12), dp(14), dp(12), dp(14));
+    onb.setOnClickListener(v -> { put("lookOn", !pb("lookOn", true)); applyLook(false); showPanel("lut"); });
+    LinearLayout.LayoutParams ol = new LinearLayout.LayoutParams(-2, -2); ol.leftMargin = dp(6);
+    row.addView(onb, ol);
+    box.addView(row);
+    TextView hint = text(pb("lutrec", true) ? "O look/LUT vai para a gravação. Segure uma LUT para excluir." : "O look/LUT aparece só na tela (gravação limpa).", 11, DIM);
+    hint.setPadding(dp(12), 0, 0, dp(8));
+    box.addView(hint);
+    return box;
+  }
+
+  void confirmDeleteLut(String n) {
+    new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert).setTitle("Excluir a LUT " + n + "?")
+        .setPositiveButton("Excluir", (d, w) -> { lutFile(n).delete(); if (n.equals(ps("lut", ""))) { put("lut", ""); applyLook(false); } showPanel("lut"); })
+        .setNegativeButton("Cancelar", null).show();
+  }
+
+  View lutCard(String name, int c1, int c2, boolean on, Runnable click, Runnable longClick) {
+    LinearLayout card = vbox(); card.setGravity(Gravity.CENTER_HORIZONTAL);
+    View sw = new View(this);
+    GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{c1, c2});
+    g.setCornerRadius(dp(8));
+    if (on) g.setStroke(dp(3), ACC);
+    sw.setBackground(g);
+    card.addView(sw, new LinearLayout.LayoutParams(dp(54), dp(40)));
+    TextView t = text(name, 10, on ? ACC : INK); t.setSingleLine(true); t.setMaxWidth(dp(74)); t.setGravity(Gravity.CENTER);
+    card.addView(t);
+    card.setPadding(dp(4), 0, dp(4), 0);
+    card.setOnClickListener(v -> click.run());
+    if (longClick != null) card.setOnLongClickListener(v -> { longClick.run(); return true; });
+    card.setLayoutParams(new LinearLayout.LayoutParams(dp(78), -2));
+    return card;
+  }
+
+  View audioPanel() {
+    LinearLayout box = vbox(); box.setPadding(dp(14), dp(10), dp(14), dp(12));
+    TextView t = text("GANHO DE ÁUDIO", 11, INK); t.setTypeface(Typeface.DEFAULT_BOLD); box.addView(t);
+    LinearLayout row = new LinearLayout(this); row.setGravity(Gravity.CENTER_VERTICAL);
+    SeekBar s = new SeekBar(this); s.setMax(200);
+    s.setProgress(Math.round(pf("gain", 1f) * 100));
+    final TextView val = text(Math.round(pf("gain", 1f) * 100) + "%", 14, INK);
+    s.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+      @Override public void onProgressChanged(SeekBar b, int p, boolean u) {
+        if (!u) return;
+        float g = Math.max(0.05f, p / 100f); put("gain", g); val.setText(p + "%");
+        if (mic != null) { try { mic.setMicrophoneVolume(g); } catch (Throwable ignored) { } }
+      }
+      @Override public void onStartTrackingTouch(SeekBar b) { }
+      @Override public void onStopTrackingTouch(SeekBar b) { }
+    });
+    row.addView(s, new LinearLayout.LayoutParams(0, dp(44), 1));
+    row.addView(val);
+    box.addView(row);
+    LinearLayout r2 = presetRow(box);
+    boolean muted = !pb("audio", true);
+    addPreset(r2, muted ? "Microfone: desligado" : "Microfone: ligado", !muted, () -> {
+      boolean on = !pb("audio", true); put("audio", on);
+      if (mic != null) { try { if (on) mic.unMute(); else mic.mute(); } catch (Throwable ignored) { } }
+      showPanel("audio");
+    });
+    addPreset(r2, pb("stereo", true) ? "Estéreo" : "Mono", false, () -> showPage(3));
+    return box;
+  }
+
+  View guidesPanel() {
+    LinearLayout box = vbox(); box.setPadding(0, dp(10), 0, 0);
+    LinearLayout r1 = presetRow(box);
+    String[] gn = {"Nenhuma", "2.39:1", "1.85:1", "16:9", "9:16", "4:5", "1:1"};
+    float[] gv = {0f, 2.39f, 1.85f, 16f / 9, 9f / 16, 0.8f, 1f};
+    float cur = pf("guide", 0f);
+    for (int i = 0; i < gn.length; i++) { final float v = gv[i]; addPreset(r1, gn[i], Math.abs(cur - v) < 0.01f, () -> { put("guide", v); applyOverlayPrefs(); showPanel("guides"); }); }
+    LinearLayout r2 = presetRow(box);
+    int grid = pi("grid", 1);
+    String[] gr = {"Sem grade", "Terços", "Terços + centro"};
+    for (int i = 0; i < 3; i++) { final int g = i; addPreset(r2, gr[i], grid == g, () -> { put("grid", g); applyOverlayPrefs(); showPanel("guides"); }); }
+    addPreset(r2, "Nível", pb("level", true), () -> { put("level", !pb("level", true)); applyOverlayPrefs(); showPanel("guides"); });
+    addPreset(r2, "Área segura", pb("safe", false), () -> { put("safe", !pb("safe", false)); applyOverlayPrefs(); showPanel("guides"); });
+    LinearLayout r3 = presetRow(box);
+    addPreset(r3, "Zebra", pb("zebra", false), () -> { put("zebra", !pb("zebra", false)); applyAssist(); showPanel("guides"); });
+    addPreset(r3, "Assistente de foco", pb("peak", false), () -> { put("peak", !pb("peak", false)); applyAssist(); showPanel("guides"); });
+    addPreset(r3, "Cor falsa", pb("falsecolor", false), () -> { put("falsecolor", !pb("falsecolor", false)); applyAssist(); showPanel("guides"); });
+    return box;
+  }
+
+  TextView infoText, liveStatusView;
+
+  View infoPanel() {
+    LinearLayout box = vbox(); box.setPadding(dp(14), dp(10), dp(14), dp(12));
+    infoText = text("", 14, INK);
+    infoText.setLineSpacing(dp(3), 1f);
+    box.addView(infoText);
+    updateInfoPanel();
+    return box;
+  }
+
+  void updateInfoPanel() {
+    if (infoText == null) return;
+    long free = 0;
+    try { File d = getExternalFilesDir(null); StatFs s = new StatFs((d != null ? d : getFilesDir()).getAbsolutePath()); free = s.getAvailableBytes(); } catch (Throwable ignored) { }
+    long secs = free / Math.max(1, bitrate() / 8);
+    int bat = -1; boolean charging = false;
+    try {
+      Intent b = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+      if (b != null) {
+        int l = b.getIntExtra(BatteryManager.EXTRA_LEVEL, -1), sc = b.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
+        bat = l * 100 / Math.max(1, sc);
+        int st = b.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
+        charging = st == BatteryManager.BATTERY_STATUS_CHARGING || st == BatteryManager.BATTERY_STATUS_FULL;
+      }
+    } catch (Throwable ignored) { }
+    String live = isLive() ? tStatus.getText().toString() : "Fora do ar";
+    infoText.setText(String.format(Locale.US, "Tempo de gravação restante:  %s\nEspaço livre:  %.0f GB\nBateria:  %s%s\nQualidade:  %d Mb/s  ·  %s\nAo vivo:  %s",
+        tc(secs * 1000, 1).substring(0, 8), free / 1e9, bat >= 0 ? bat + "%" : "—", charging ? " (carregando)" : "",
+        bitrate() / 1_000_000, "h265".equals(ps("codec", "h264")) ? "HEVC (H.265)" : "H.264", live));
+  }
+
+  void applyOverlayPrefs() {
+    overlay.grid = pi("grid", 1);
+    overlay.guide = pf("guide", 0f);
+    overlay.guideOpacity = pi("gop", 50) / 100f;
+    overlay.safe = pb("safe", false);
+    overlay.level = pb("level", true);
+    overlay.invalidate();
+    hist.setVisibility(pb("hist", true) ? View.VISIBLE : View.INVISIBLE);
+    meter.setVisibility(pb("meters", true) ? View.VISIBLE : View.INVISIBLE);
+  }
+
+  // =====================================================================
+  // MÍDIA
+  // =====================================================================
+  View buildMediaPage() {
+    LinearLayout page = vbox(); page.setBackgroundColor(0xFF07090D);
+    TextView h = text("Mídia", 26, INK); h.setTypeface(Typeface.DEFAULT_BOLD); h.setPadding(dp(16), dp(18), dp(16), dp(4));
+    page.addView(h);
+    TextView s = text("Vídeos salvos em Filmes/JDCamera. Toque para assistir, segure para compartilhar ou excluir.", 12, DIM);
+    s.setPadding(dp(16), 0, dp(16), dp(10)); page.addView(s);
+    ScrollView sv = new ScrollView(this);
+    mediaGrid = vbox(); mediaGrid.setPadding(dp(10), 0, dp(10), dp(20));
+    sv.addView(mediaGrid);
+    page.addView(sv, new LinearLayout.LayoutParams(-1, 0, 1));
+    return page;
+  }
+
+  void loadMedia() {
+    mediaGrid.removeAllViews();
+    new Thread(() -> {
+      final ArrayList<Object[]> items = new ArrayList<>();
+      try {
+        Uri col = MediaStore.Video.Media.EXTERNAL_CONTENT_URI;
+        String sel; String[] args;
+        if (Build.VERSION.SDK_INT >= 29) { sel = MediaStore.MediaColumns.RELATIVE_PATH + " LIKE ?"; args = new String[]{"%JDCamera%"}; }
+        else { sel = MediaStore.MediaColumns.DATA + " LIKE ?"; args = new String[]{"%/JDCamera/%"}; }
+        try (Cursor c = getContentResolver().query(col, new String[]{MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME,
+            MediaStore.Video.VideoColumns.DURATION, MediaStore.MediaColumns.SIZE}, sel, args, MediaStore.MediaColumns.DATE_ADDED + " DESC")) {
+          while (c != null && c.moveToNext()) {
+            long id = c.getLong(0);
+            Uri u = ContentUris.withAppendedId(col, id);
+            Bitmap th = null;
+            try {
+              if (Build.VERSION.SDK_INT >= 29) th = getContentResolver().loadThumbnail(u, new Size(320, 320), null);
+              else th = MediaStore.Video.Thumbnails.getThumbnail(getContentResolver(), id, MediaStore.Video.Thumbnails.MINI_KIND, null);
+            } catch (Throwable ignored) { }
+            items.add(new Object[]{u, c.getString(1), c.getLong(2), c.getLong(3), th});
+          }
+        }
+      } catch (Throwable ignored) { }
+      ui.post(() -> showMedia(items));
+    }).start();
+  }
+
+  void showMedia(ArrayList<Object[]> items) {
+    mediaGrid.removeAllViews();
+    if (items.isEmpty()) {
+      TextView t = text("Nenhum vídeo ainda.\nToque no botão vermelho para gravar.", 15, DIM);
+      t.setGravity(Gravity.CENTER); t.setPadding(0, dp(80), 0, 0);
+      mediaGrid.addView(t, new LinearLayout.LayoutParams(-1, -2));
+      return;
+    }
+    LinearLayout row = null;
+    for (int i = 0; i < items.size(); i++) {
+      if (i % 2 == 0) { row = new LinearLayout(this); mediaGrid.addView(row); }
+      final Object[] it = items.get(i);
+      final Uri u = (Uri) it[0];
+      LinearLayout card = vbox(); card.setBackground(round(CARD, 12)); card.setPadding(dp(6), dp(6), dp(6), dp(8));
+      FrameLayout thumbBox = new FrameLayout(this);
+      ImageView iv = new ImageView(this); iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+      iv.setBackground(round(0xFF000000, 8)); iv.setClipToOutline(true);
+      if (it[4] != null) iv.setImageBitmap((Bitmap) it[4]);
+      thumbBox.addView(iv, new FrameLayout.LayoutParams(-1, dp(110)));
+      long dur = (Long) it[2] / 1000;
+      TextView d = text(String.format(Locale.US, "%d:%02d", dur / 60, dur % 60), 11, Color.WHITE);
+      d.setBackground(round(0xAA000000, 4)); d.setPadding(dp(5), dp(1), dp(5), dp(1));
+      FrameLayout.LayoutParams dl = new FrameLayout.LayoutParams(-2, -2, Gravity.END | Gravity.BOTTOM); dl.setMargins(0, 0, dp(6), dp(6));
+      thumbBox.addView(d, dl);
+      card.addView(thumbBox);
+      TextView n = text((String) it[1], 11, INK); n.setSingleLine(true); n.setPadding(dp(2), dp(6), dp(2), 0);
+      card.addView(n);
+      TextView sz = text(String.format(Locale.US, "%.1f MB", (Long) it[3] / 1e6), 10, DIM); sz.setPadding(dp(2), 0, 0, 0);
+      card.addView(sz);
+      card.setOnClickListener(v -> {
+        Intent in = new Intent(Intent.ACTION_VIEW); in.setDataAndType(u, "video/*"); in.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try { startActivity(in); } catch (Throwable e) { toast("Nenhum player encontrado."); }
+      });
+      card.setOnLongClickListener(v -> { mediaOptions(u, (String) it[1]); return true; });
+      LinearLayout.LayoutParams cl = new LinearLayout.LayoutParams(0, -2, 1); cl.setMargins(dp(5), dp(5), dp(5), dp(5));
+      row.addView(card, cl);
+    }
+    if (items.size() % 2 == 1 && row != null) row.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
+  }
+
+  void mediaOptions(Uri u, String name) {
+    new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert).setTitle(name)
+        .setItems(new String[]{"Compartilhar", "Excluir"}, (dlg, w) -> {
+          if (w == 0) {
+            Intent s = new Intent(Intent.ACTION_SEND); s.setType("video/mp4"); s.putExtra(Intent.EXTRA_STREAM, u); s.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(Intent.createChooser(s, "Compartilhar vídeo"));
+          } else {
+            new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert).setTitle("Excluir este vídeo?").setMessage("Não dá para desfazer.")
+                .setPositiveButton("Excluir", (a, b2) -> {
+                  try { getContentResolver().delete(u, null, null); } catch (Throwable e) { toast("Não consegui excluir: apague pela Galeria."); }
+                  loadMedia();
+                })
+                .setNegativeButton("Cancelar", null).show();
+          }
+        }).show();
+  }
+
+  // =====================================================================
+  // AO VIVO (página)
+  // =====================================================================
+  View buildLivePage() {
+    ScrollView sv = new ScrollView(this); sv.setBackgroundColor(0xFF07090D);
+    liveBody = vbox(); liveBody.setPadding(dp(16), dp(18), dp(16), dp(30));
+    sv.addView(liveBody);
+    return sv;
+  }
+
+  void buildLive() {
+    liveBody.removeAllViews();
+    boolean live = isLive();
+    TextView h = text("Transmissão ao vivo", 26, INK); h.setTypeface(Typeface.DEFAULT_BOLD); liveBody.addView(h);
+    TextView s = text("Direto do celular para várias redes ao mesmo tempo. Cada rede extra usa mais internet.", 12, DIM);
+    s.setPadding(0, dp(4), 0, dp(10)); liveBody.addView(s);
+    liveStatusView = text(live ? tStatus.getText().toString() : "Fora do ar", 14, live ? OK : DIM);
+    liveStatusView.setBackground(round(CARD, 10)); liveStatusView.setPadding(dp(12), dp(10), dp(12), dp(10));
+    liveBody.addView(liveStatusView, new LinearLayout.LayoutParams(-1, -2));
+
+    sectionTitle(liveBody, "Qualidade da live");
+    LinearLayout q = new LinearLayout(this);
+    int cur = pi("livebr", 6);
+    for (int v : new int[]{3, 4, 6, 8, 12}) {
+      TextView c = chip(v + " Mb/s", v == cur);
+      c.setOnClickListener(x -> { if (isLive()) { toast("Encerre a live para mudar."); return; } put("livebr", v); buildLive(); });
+      LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2); lp.rightMargin = dp(6); q.addView(c, lp);
+    }
+    HorizontalScrollView hq = new HorizontalScrollView(this); hq.addView(q); liveBody.addView(hq);
+    TextView tip = text("Dica: Instagram e TikTok → vídeo vertical, 4 a 6 Mb/s. YouTube → até 12 Mb/s. A live sai em H.264.", 11, DIM);
+    tip.setPadding(0, dp(6), 0, 0); liveBody.addView(tip);
+
+    sectionTitle(liveBody, "Destinos");
+    for (int i = 0; i < DESTS.length; i++) {
+      final int ix = i;
+      LinearLayout card = vbox(); card.setBackground(round(CARD, 12)); card.setPadding(dp(14), dp(8), dp(14), dp(12));
+      LinearLayout.LayoutParams cl = new LinearLayout.LayoutParams(-1, -2); cl.topMargin = dp(10);
+      liveBody.addView(card, cl);
+      Switch sw = new Switch(this); sw.setText(DESTS[i][0] + (destActive[i] ? "   •  " + destState[i] : ""));
+      sw.setTextColor(INK); sw.setTextSize(16); sw.setChecked(pb("d" + i + "on", false)); sw.setEnabled(!live);
+      card.addView(sw);
+      final LinearLayout fields = vbox();
+      final EditText url = field("URL do servidor (rtmp:// ou rtmps://)", ps("d" + i + "url", DESTS[i][1]), false);
+      final EditText key = field("Chave de transmissão", ps("d" + i + "key", ""), true);
+      url.setEnabled(!live); key.setEnabled(!live);
+      url.addTextChangedListener(watcher(x -> put("d" + ix + "url", x)));
+      key.addTextChangedListener(watcher(x -> put("d" + ix + "key", x)));
+      fields.addView(url);
+      LinearLayout kr = new LinearLayout(this); kr.setGravity(Gravity.CENTER_VERTICAL);
+      kr.addView(key, new LinearLayout.LayoutParams(0, -2, 1));
+      TextView eye = chip("Ver", false);
+      eye.setOnClickListener(v -> {
+        boolean hidden = (key.getInputType() & InputType.TYPE_MASK_VARIATION) == InputType.TYPE_TEXT_VARIATION_PASSWORD;
+        key.setInputType(InputType.TYPE_CLASS_TEXT | (hidden ? InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD : InputType.TYPE_TEXT_VARIATION_PASSWORD));
+        key.setSelection(key.getText().length());
+      });
+      kr.addView(eye);
+      fields.addView(kr);
+      TextView help = text(DESTS[i][2], 11, DIM); help.setPadding(0, dp(4), 0, 0); fields.addView(help);
+      fields.setVisibility(sw.isChecked() ? View.VISIBLE : View.GONE);
+      sw.setOnCheckedChangeListener((v, on) -> { put("d" + ix + "on", on); fields.setVisibility(on ? View.VISIBLE : View.GONE); });
+      card.addView(fields);
+    }
+    TextView go = text(live ? "ENCERRAR TRANSMISSÃO" : "INICIAR TRANSMISSÃO", 16, Color.WHITE);
+    go.setTypeface(Typeface.DEFAULT_BOLD); go.setGravity(Gravity.CENTER);
+    go.setBackground(round(live ? 0xFF3A3F4B : REC, 14)); go.setPadding(0, dp(16), 0, dp(16));
+    go.setOnClickListener(v -> {
+      if (isLive()) new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert).setTitle("Encerrar a transmissão?")
+          .setPositiveButton("Encerrar", (d, w) -> stopLive()).setNegativeButton("Continuar no ar", null).show();
+      else { startLive(); showPage(0); }
+    });
+    LinearLayout.LayoutParams gl = new LinearLayout.LayoutParams(-1, -2); gl.topMargin = dp(18);
+    liveBody.addView(go, gl);
+    TextView note = text("As chaves ficam salvas só neste celular. Instagram e TikTok trocam a chave a cada live.", 11, DIM);
+    note.setPadding(0, dp(10), 0, 0); liveBody.addView(note);
+  }
+
+  interface Str { void s(String v); }
+
+  TextWatcher watcher(Str s) {
+    return new TextWatcher() {
+      @Override public void beforeTextChanged(CharSequence a, int b, int c, int d) { }
+      @Override public void onTextChanged(CharSequence a, int b, int c, int d) { }
+      @Override public void afterTextChanged(Editable e) { s.s(e.toString().trim()); }
+    };
+  }
+
+  EditText field(String hint, String value, boolean secret) {
+    EditText e = new EditText(this);
+    e.setHint(hint); e.setText(value); e.setSingleLine(true);
+    e.setTextColor(INK); e.setHintTextColor(0xFF5D6577); e.setTextSize(15);
+    e.setInputType(secret ? (InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD)
+        : (InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI));
+    return e;
+  }
+
+  void sectionTitle(LinearLayout p, String t) {
+    TextView v = text(t, 15, INK); v.setTypeface(Typeface.DEFAULT_BOLD); v.setPadding(dp(2), dp(20), 0, dp(8));
+    p.addView(v);
+  }
+
+  // =====================================================================
+  // CONFIGURAÇÕES
+  // =====================================================================
+  View buildSettingsPage() {
+    LinearLayout page = vbox(); page.setBackgroundColor(0xFF07090D);
+    TextView h = text("Configurações", 26, INK); h.setTypeface(Typeface.DEFAULT_BOLD); h.setPadding(dp(16), dp(18), dp(16), dp(8));
+    page.addView(h);
+    EditText search = new EditText(this);
+    search.setHint("Busca"); search.setSingleLine(true); search.setTextColor(INK); search.setHintTextColor(0xFF5D6577);
+    search.setBackground(round(CARD, 10)); search.setPadding(dp(14), dp(10), dp(14), dp(10));
+    search.addTextChangedListener(watcher(this::buildSettings));
+    LinearLayout.LayoutParams sl = new LinearLayout.LayoutParams(-1, -2); sl.setMargins(dp(14), 0, dp(14), dp(6));
+    page.addView(search, sl);
+    ScrollView sv = new ScrollView(this);
+    settingsList = vbox(); settingsList.setPadding(dp(14), 0, dp(14), dp(30));
+    sv.addView(settingsList);
+    page.addView(sv, new LinearLayout.LayoutParams(-1, 0, 1));
+    return page;
+  }
+
+  // tipo: t = liga/desliga, c = escolha, a = ação
+  static final Object[][] SETTINGS = {
+      {"Gravação", null},
+      {"c", "codec", "Codec", new String[]{"h264", "h265"}, new String[]{"H.264", "HEVC (H.265)"}, "h264", true},
+      {"c", "res", "Resolução", new Integer[]{720, 1080, 2160}, new String[]{"HD 720p", "Full HD 1080p", "4K 2160p"}, 1080, true},
+      {"c", "fps", "Quadros por segundo", new Integer[]{24, 25, 30, 50, 60}, new String[]{"24", "25", "30", "50", "60"}, 30, true},
+      {"c", "q", "Taxa de bits", new Integer[]{0, 1, 2, 3}, new String[]{"Máxima", "Alta", "Média", "Baixa"}, 1, true},
+      {"t", "vert", "Vídeo vertical (9:16)", true, true},
+      {"t", "volrec", "Usar botão de volume para gravar", true, false},
+      {"t", "dim", "Deslizar na tela reduz o brilho ao gravar", true, false},
+      {"t", "wblock", "Travar balanço de branco ao gravar", true, false},
+      {"c", "tcmode", "Exibição do código de tempo", new String[]{"rec", "clock"}, new String[]{"Tempo de gravação", "Hora do dia"}, "rec", false},
+      {"Imagem e câmera", null},
+      {"c", "profile", "Perfil de cor", new Integer[]{0, 1, 2}, new String[]{"Natural (sem saturar)", "Flat (para colorir)", "Vivo"}, 0, false},
+      {"c", "nr", "Redução de ruído", new Integer[]{2, 1, 0}, new String[]{"Alta qualidade", "Rápida", "Desligada"}, 2, false},
+      {"c", "edge", "Nitidez", new Integer[]{0, 1, 2}, new String[]{"Natural (sem exagero)", "Média", "Alta"}, 1, false},
+      {"c", "stab", "Estabilização", new Integer[]{0, 1, 2}, new String[]{"Desligada", "Óptica (OIS)", "Óptica + digital (máxima)"}, 2, false},
+      {"t", "distort", "Correção de distorção da lente", true, false},
+      {"c", "shmode", "Medida do obturador", new String[]{"speed", "angle"}, new String[]{"Velocidade (1/50)", "Ângulo (180°)"}, "speed", false},
+      {"c", "flicker", "Anti-cintilação (luzes piscando)", new Integer[]{0, 1, 2, 3}, new String[]{"Automático", "50 Hz", "60 Hz (Brasil)", "Desligado"}, 0, false},
+      {"LUT e look", null},
+      {"t", "lutrec", "Aplicar LUT/look na gravação (desligado = só na tela)", true, true},
+      {"a", "lutimport", "Instalar LUT (.cube)"},
+      {"Áudio", null},
+      {"t", "audio", "Gravar áudio", true, false},
+      {"c", "stereo", "Canais", new Boolean[]{true, false}, new String[]{"Estéreo", "Mono"}, true, true},
+      {"c", "sr", "Taxa de amostra", new Integer[]{44100, 48000}, new String[]{"44,1 kHz", "48 kHz"}, 48000, true},
+      {"t", "anr", "Redução de ruído do microfone", false, true},
+      {"Monitoramento", null},
+      {"t", "hist", "Exibir histograma", true, false},
+      {"t", "meters", "Exibir medidores de áudio", true, false},
+      {"c", "grid", "Grade", new Integer[]{0, 1, 2}, new String[]{"Desligada", "Terços", "Terços + centro"}, 1, false},
+      {"c", "gop", "Opacidade fora da guia", new Integer[]{25, 50, 75, 100}, new String[]{"25%", "50%", "75%", "100%"}, 50, false},
+      {"t", "safe", "Guia de área segura", false, false},
+      {"t", "level", "Nível do horizonte", true, false},
+      {"t", "zebra", "Zebra (áreas estouradas)", false, false},
+      {"c", "zl", "Nível da zebra", new Integer[]{80, 90, 95, 100}, new String[]{"80%", "90%", "95%", "100%"}, 95, false},
+      {"t", "peak", "Assistente de foco (bordas coloridas)", false, false},
+      {"c", "pc", "Cor do assistente de foco", new Integer[]{0, 1, 2, 3, 4}, new String[]{"Vermelho", "Verde", "Azul", "Branco", "Amarelo"}, 0, false},
+      {"t", "falsecolor", "Cor falsa (exposição)", false, false},
+      {"t", "livestatus", "Exibir status da transmissão", true, false},
+      {"Sobre", null},
+      {"a", "about", "JDCamera 2.0"},
+  };
+
+  void buildSettings(String q) {
+    if (settingsList == null) return;
+    settingsList.removeAllViews();
+    final String query = q == null ? "" : q.trim().toLowerCase(Locale.ROOT);
+    LinearLayout group = null; String pendingTitle = null;
+    for (Object[] s : SETTINGS) {
+      if (s[1] == null) { pendingTitle = (String) s[0]; group = null; continue; }
+      final String type = (String) s[0], key = (String) s[1], label = (String) s[2];
+      if (!query.isEmpty() && !label.toLowerCase(Locale.ROOT).contains(query)) continue;
+      if (group == null) {
+        sectionTitle(settingsList, pendingTitle);
+        group = vbox(); group.setBackground(round(CARD, 12));
+        settingsList.addView(group, new LinearLayout.LayoutParams(-1, -2));
+      } else {
+        View line = new View(this); line.setBackgroundColor(LINE);
+        LinearLayout.LayoutParams ll = new LinearLayout.LayoutParams(-1, 1); ll.leftMargin = dp(14);
+        group.addView(line, ll);
+      }
+      LinearLayout row = new LinearLayout(this); row.setGravity(Gravity.CENTER_VERTICAL);
+      row.setPadding(dp(14), dp(12), dp(10), dp(12)); row.setMinimumHeight(dp(52));
+      TextView l = text(label, 14, INK);
+      row.addView(l, new LinearLayout.LayoutParams(0, -2, 1));
+      if ("t".equals(type)) {
+        final boolean def = (Boolean) s[3];
+        final boolean restart = (Boolean) s[4];
+        Switch sw = new Switch(this);
+        sw.setChecked(pb(key, def));
+        sw.setOnCheckedChangeListener((v, on) -> { put(key, on); onSettingChanged(key, restart); });
+        row.addView(sw);
+      } else if ("c".equals(type)) {
+        final Object[] vals = (Object[]) s[3]; final String[] names = (String[]) s[4]; final Object def = s[5];
+        final boolean restart = (Boolean) s[6];
+        int idx = indexOfPref(key, vals, def);
+        TextView v = text(idx >= 0 ? names[idx] + "  ›" : "›", 13, DIM);
+        row.addView(v);
+        row.setOnClickListener(x -> new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert).setTitle(label)
+            .setSingleChoiceItems(names, indexOfPref(key, vals, def), (d, w) -> {
+              if (restart && stream != null && (stream.isRecording() || isLive())) { toast("Pare a gravação/live para mudar isso."); d.dismiss(); return; }
+              put(key, vals[w]); d.dismiss(); onSettingChanged(key, restart); buildSettings(q);
+            }).show());
+      } else {
+        TextView v = text("›", 16, DIM); row.addView(v);
+        row.setOnClickListener(x -> {
+          if ("lutimport".equals(key)) pickLut();
+          else toast("JDCamera 2.0 — câmera de cinema para Android.");
+        });
+      }
+      group.addView(row);
+      if ("lutimport".equals(key)) {
+        for (String n : lutNames()) {
+          View line = new View(this); line.setBackgroundColor(LINE);
+          LinearLayout.LayoutParams ll = new LinearLayout.LayoutParams(-1, 1); ll.leftMargin = dp(14);
+          group.addView(line, ll);
+          LinearLayout lr = new LinearLayout(this); lr.setGravity(Gravity.CENTER_VERTICAL); lr.setPadding(dp(14), dp(8), dp(10), dp(8));
+          lr.addView(text("LUT · " + n, 13, INK), new LinearLayout.LayoutParams(0, -2, 1));
+          TextView del = chip("Excluir", false);
+          del.setOnClickListener(x -> { lutFile(n).delete(); if (n.equals(ps("lut", ""))) { put("lut", ""); applyLook(false); } buildSettings(q); });
+          lr.addView(del);
+          group.addView(lr);
+        }
+      }
+    }
+  }
+
+  int indexOfPref(String key, Object[] vals, Object def) {
+    Object cur;
+    if (def instanceof Integer) cur = pi(key, (Integer) def);
+    else if (def instanceof Boolean) cur = pb(key, (Boolean) def);
+    else cur = ps(key, (String) def);
+    for (int i = 0; i < vals.length; i++) if (vals[i].equals(cur)) return i;
+    return -1;
+  }
+
+  void onSettingChanged(String key, boolean restart) {
+    switch (key) {
+      case "lutrec": if (lookFilter != null) { try { lookFilter.setRenderMode(pb("lutrec", true) ? RenderMode.ALL : RenderMode.PREVIEW); } catch (Throwable ignored) { } } break;
+      case "hist": if (pb("hist", true)) startHistogram(); else stopHistogram(); break;
+      case "audio": if (mic != null) { try { if (pb("audio", true)) mic.unMute(); else mic.mute(); } catch (Throwable ignored) { } } break;
+      case "profile": applyBase(); break;
+      case "zebra": case "zl": case "peak": case "pc": case "falsecolor": applyAssist(); break;
+      case "livestatus": updateLiveStatus(); break;
+      default: break;
+    }
+    applyOverlayPrefs();
+    if (restart) {
+      if (stream != null && (stream.isRecording() || isLive())) toast("Vale depois que parar a gravação/live.");
+      else restartCamera();
+    } else ui.postDelayed(this::applyManual, "hist".equals(key) ? 900 : 0);
+    updateTop(); updateParams();
+  }
+
+  // =====================================================================
+  // UTILITÁRIOS DE INTERFACE
+  // =====================================================================
   LinearLayout vbox() { LinearLayout l = new LinearLayout(this); l.setOrientation(LinearLayout.VERTICAL); return l; }
 
   TextView text(String s, int sp, int color) {
@@ -1081,65 +1872,47 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   }
 
   TextView chip(String s, boolean on) {
-    TextView t = text(s, 14, WHITE);
+    TextView t = text(s, 13, INK);
     t.setGravity(Gravity.CENTER);
     t.setPadding(dp(12), dp(8), dp(12), dp(8));
     t.setMinHeight(dp(38));
-    styleChip(t, on);
-    return t;
-  }
-
-  void styleChip(TextView t, boolean on) {
-    t.setBackground(round(on ? ACC : CHIP, 9));
-    t.setTextColor(on ? Color.BLACK : WHITE);
+    t.setBackground(round(on ? Views.BLUE : CHIP, 8));
+    t.setTextColor(on ? Color.WHITE : INK);
     t.setTypeface(on ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+    return t;
   }
 
   GradientDrawable round(int color, int radiusDp) {
     GradientDrawable g = new GradientDrawable(); g.setColor(color); g.setCornerRadius(dp(radiusDp)); return g;
   }
 
-  GradientDrawable circle(int color, int radiusDp) { return round(color, radiusDp); }
-
-  GradientDrawable ring() {
-    GradientDrawable g = new GradientDrawable(); g.setShape(GradientDrawable.OVAL);
-    g.setColor(0); g.setStroke(dp(3), Color.WHITE); return g;
-  }
-
   int dp(float v) { return Math.round(v * getResources().getDisplayMetrics().density); }
 
   void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_LONG).show(); }
 
-  void hideBars() {
-    getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-        | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+  // ---------- nível do horizonte ----------
+  @Override public void onSensorChanged(SensorEvent e) {
+    float x = e.values[0], y = e.values[1];
+    float r = (float) Math.toDegrees(Math.atan2(x, y));
+    if (!vert()) r = r > 0 ? r - 90 : r + 90;
+    roll = roll * 0.8f + r * 0.2f;
+    if (overlay != null && overlay.level) { overlay.roll = -roll; overlay.invalidate(); }
+  }
+  @Override public void onAccuracyChanged(Sensor s, int a) { }
+
+  @Override protected void onResume() {
+    super.onResume();
+    try {
+      SensorManager sm = (SensorManager) getSystemService(SENSOR_SERVICE);
+      Sensor g = sm.getDefaultSensor(Sensor.TYPE_GRAVITY);
+      if (g == null) g = sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
+      if (g != null) sm.registerListener(this, g, SensorManager.SENSOR_DELAY_UI);
+    } catch (Throwable ignored) { }
   }
 
-  @Override public void onWindowFocusChanged(boolean f) { super.onWindowFocusChanged(f); if (f) hideBars(); }
-
-  /** Grade dos terços + quadradinho de foco. */
-  class GridView extends View {
-    final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG), fp = new Paint(Paint.ANTI_ALIAS_FLAG);
-    float fx = -1, fy = -1; long fAt = 0;
-    GridView(Context c) {
-      super(c);
-      p.setColor(0x66FFFFFF); p.setStrokeWidth(dp(1));
-      fp.setColor(ACC); fp.setStyle(Paint.Style.STROKE); fp.setStrokeWidth(dp(2));
-    }
-    void focusAt(float x, float y) { fx = x; fy = y; fAt = SystemClock.uptimeMillis(); invalidate(); postDelayed(this::invalidate, 1000); }
-    @Override protected void onDraw(Canvas c) {
-      int w = getWidth(), h = getHeight();
-      if (gridOn) {
-        for (int i = 1; i < 3; i++) {
-          c.drawLine(w * i / 3f, 0, w * i / 3f, h, p);
-          c.drawLine(0, h * i / 3f, w, h * i / 3f, p);
-        }
-      }
-      if (fx >= 0 && SystemClock.uptimeMillis() - fAt < 900) {
-        float r = dp(36);
-        c.drawRect(fx - r, fy - r, fx + r, fy + r, fp);
-      }
-    }
+  @Override protected void onPause() {
+    super.onPause();
+    try { ((SensorManager) getSystemService(SENSOR_SERVICE)).unregisterListener(this); } catch (Throwable ignored) { }
   }
 
   // ---------- ciclo de vida ----------
@@ -1152,6 +1925,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   @Override public void surfaceDestroyed(SurfaceHolder h) {
     surfaceReady = false;
     if (stream != null && stream.isOnPreview()) { try { stream.stopPreview(); } catch (Throwable ignored) { } }
+  }
+
+  @Override public void onBackPressed() {
+    if (page != 0) { showPage(0); return; }
+    if (openPanel != null) { closePanel(); return; }
+    super.onBackPressed();
   }
 
   @Override protected void onDestroy() {
