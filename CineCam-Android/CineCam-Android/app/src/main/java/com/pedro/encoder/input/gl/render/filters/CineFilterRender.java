@@ -42,6 +42,7 @@ public class CineFilterRender extends BaseFilterRender {
       "uniform float uRadius;\n" +
       "uniform vec2 uTexel;\n" +
       "uniform vec3 uWB;\n" +
+      "uniform float uCSpace;\n" +
       "float lu(vec3 c){return dot(c,vec3(.2126,.7152,.0722));}\n" +
       "vec3 sat(vec3 c,float s){return mix(vec3(lu(c)),c,s);}\n" +
       "vec3 sc(vec3 c,float k){return mix(c,c*c*(3.-2.*c),k);}\n" +
@@ -75,6 +76,10 @@ public class CineFilterRender extends BaseFilterRender {
       "  if(uProfile>.5&&uProfile<1.5){c=sat(.06+c*.9,.82);}\n" +
       "  else if(uProfile>1.5){c=sat(sc(c,.2),1.18);}\n" +
       "  c=clamp(c,0.,1.);\n" +
+      "  if(uCSpace>.5){vec3 L=pow(c,vec3(2.2));\n" +
+      "    if(uCSpace<1.5){vec3 hs=sqrt(3.*L);vec3 hl=.17883277*log(max(12.*L-.28466892,1e-4))+.55991073;c=mix(hs,hl,step(1./12.,L));c=sat(c,.92);}\n" +
+      "    else{c=.529136*(log(10.1596*L+1.)/2.302585)+.0730597;c=sat(c,.78);}\n" +
+      "    c=clamp(c,0.,1.);}\n" +
       "  vec3 o=c;float l=lu(c);\n" +
       "  if(uLook>.5&&uLook<1.5){o=sat(sc(c,.35),.9);o+=vec3(-.03,.015,.05)*(1.-l)+vec3(.06,.02,-.05)*l;}\n" +
       "  else if(uLook>1.5&&uLook<2.5){o=sat(sc(c*.92+.04,.25)*vec3(1.06,1.,.9),.85);}\n" +
@@ -101,6 +106,8 @@ public class CineFilterRender extends BaseFilterRender {
   private int uBlurHandle = -1, uFocusHandle = -1, uRadiusHandle = -1, uTexelHandle = -1, uWBHandle = -1;
   private volatile float wbR = 1f, wbG = 1f, wbB = 1f;
 
+  private volatile float cspace = 0f;
+  private int uCSpaceHandle = -1;
   private volatile float look = 0f, amount = 1f, tint = 0f, profile = 0f, blur = 0f, radius = 0.18f, focusX = 0.5f, focusY = 0.5f;
   private volatile byte[] pendingLut = null;
   private volatile int pendingN = 0;
@@ -124,6 +131,8 @@ public class CineFilterRender extends BaseFilterRender {
   public void setTint(float t) { tint = Math.max(-1f, Math.min(1f, t)) * 0.12f; }
   /** 0 = natural, 1 = flat (para colorir), 2 = vivo. */
   public void setProfile(int p) { profile = p; }
+  /** 0 = Rec.709, 1 = HLG (curva BT.2100 em 8 bits), 2 = C-Log. */
+  public void setColorSpace(int s) { cspace = s; }
   /** 0..1 intensidade do desfoque de fundo. */
   public void setBlur(float b) { blur = clamp01(b); }
   /** raio da área nítida, 0.05..0.6 */
@@ -157,6 +166,7 @@ public class CineFilterRender extends BaseFilterRender {
     uRadiusHandle = GLES20.glGetUniformLocation(program, "uRadius");
     uTexelHandle = GLES20.glGetUniformLocation(program, "uTexel");
     uWBHandle = GLES20.glGetUniformLocation(program, "uWB");
+    uCSpaceHandle = GLES20.glGetUniformLocation(program, "uCSpace");
   }
 
   private void uploadLutIfNeeded() {
@@ -207,6 +217,7 @@ public class CineFilterRender extends BaseFilterRender {
     GLES20.glUniform1f(uLutNHandle, (float) lutN);
     GLES20.glUniform1f(uTintHandle, tint);
     GLES20.glUniform1f(uProfileHandle, profile);
+    GLES20.glUniform1f(uCSpaceHandle, cspace);
     GLES20.glUniform1f(uBlurHandle, blur);
     GLES20.glUniform2f(uFocusHandle, focusX, focusY);
     GLES20.glUniform1f(uRadiusHandle, radius);
