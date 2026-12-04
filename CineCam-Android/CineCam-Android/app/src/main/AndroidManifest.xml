@@ -12,7 +12,7 @@
 
     <application
         android:label="JDCamera"
-        android:icon="@drawable/ic_jd"
+        android:icon="@drawable/ic_launcher_jd"
         android:allowBackup="false"
         android:hardwareAccelerated="true"
         android:theme="@android:style/Theme.Material.NoActionBar">
