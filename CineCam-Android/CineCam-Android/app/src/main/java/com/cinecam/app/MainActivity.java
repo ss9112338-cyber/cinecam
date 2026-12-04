@@ -125,12 +125,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
   final Handler ui = new Handler(Looper.getMainLooper());
   boolean surfaceReady = false;
 
-  Long shutterNs = null; Integer iso = null; int ev = 0; Integer wbK = null; int tint = 0; Float focus = null; float zoom = 1f; Float irisN = null;
+  Long shutterNs = null; Integer iso = null; int ev = 0; Integer wbK = null; int tint = 0; Float focus = null; float zoom = 1f;
   boolean aeLock = false, awbLock = false, torch = false;
   volatile Long lastExp = null; volatile Integer lastIso = null; volatile Float lastFocus = null;
   volatile long refExp = 0; volatile int refIso = 0;
   Range<Long> expRange; Range<Integer> isoRange; Range<Integer> evRange; Rational evStep; float minFocus = 0f;
-  Range<Float> zoomRange; boolean manualSensor = false; float fNumber = 0f; float[] apertures = null; float focalEq = 0f;
+  Range<Float> zoomRange; boolean manualSensor = false; float fNumber = 0f; float focalEq = 0f;
   List<Range<Integer>> fpsRanges = new ArrayList<>();
   final ArrayList<String[]> lenses = new ArrayList<>();
 
@@ -145,7 +145,23 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
   FrameLayout root, pageCamera, panelHolder;
   View pageMedia, pageLive, pageSettings;
   LinearLayout mediaGrid, liveBody, settingsList, navBar;
-  SurfaceView surface;
+  SurfaceView surface; View topBar;
+
+  /** Vertical ligado = imagem 9:16 em tela cheia. Desligado = quadro 16:9 horizontal no topo, como na Blackmagic. */
+  void applyPreviewLayout() {
+    if (surface == null || overlay == null) return;
+    FrameLayout.LayoutParams lp;
+    if (vert()) {
+      lp = new FrameLayout.LayoutParams(-1, -1);
+    } else {
+      int w = pageCamera != null && pageCamera.getWidth() > 0 ? pageCamera.getWidth() : getResources().getDisplayMetrics().widthPixels;
+      lp = new FrameLayout.LayoutParams(-1, Math.round(w * 9f / 16f), Gravity.TOP);
+      lp.topMargin = topBar != null && topBar.getHeight() > 0 ? Math.max(0, topBar.getHeight() - dp(14)) : dp(110);
+    }
+    surface.setLayoutParams(lp);
+    overlay.setLayoutParams(new FrameLayout.LayoutParams(lp));
+    if (pageCamera != null) pageCamera.setBackgroundColor(Color.BLACK);
+  }
   Views.OverlayView overlay;
   Views.HistogramView hist;
   Views.MeterView meter;
@@ -278,6 +294,14 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
     } catch (Throwable ignored) { }
     if (mic != null) { try { mic.setMicrophoneVolume(pf("gain", 1f)); } catch (Throwable ignored) { } }
     if (!pb("audio", true) && mic != null) { try { mic.mute(); } catch (Throwable ignored) { } }
+    if (mic != null) {
+      try {
+        mic.setAudioEffect(new CustomAudioEffect() {
+          @Override public byte[] process(byte[] pcm) { measureAudio(pcm); return pcm; }
+        });
+      } catch (Throwable ignored) { }
+    }
+    if (surface != null) surface.post(this::applyPreviewLayout);
     overlay.videoAspect = vert() ? (float) s[1] / s[0] : (float) s[0] / s[1];
     overlay.invalidate();
     updateTop();
@@ -302,6 +326,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
       toast("Erro ao abrir a câmera: " + e.getMessage());
     }
     ui.postDelayed(this::afterCameraOpen, 900);
+    ui.postDelayed(this::startAudioMonitor, 1200);
   }
 
   void setupFilters() {
@@ -350,7 +375,6 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
       minFocus = mf == null ? 0f : mf;
       float[] ap = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_APERTURES);
       fNumber = ap != null && ap.length > 0 ? ap[0] : 0f;
-      apertures = ap; irisN = null;
       focalEq = equivFocal(c);
       Range<Integer>[] fr = c.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
       fpsRanges = fr == null ? new ArrayList<>() : Arrays.asList(fr);
@@ -397,14 +421,6 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
     final Long sh = shutterNs; final Integer is = iso; final Float fo = focus; final Integer wk = wbK;
     final int e = ev, f = fps();
     final boolean manual = manualSensor && (sh != null || is != null);
-    final Float ir = irisN; final boolean realIris = hasRealIris();
-    // Íris: lente com abertura variável usa a abertura real; lente fixa usa íris virtual (controla a luz como uma íris de verdade).
-    final double irisMul = (ir != null && !realIris && fNumber > 0) ? Math.pow(fNumber / ir, 2) : 1.0;
-    final double evSt = evStep != null ? evStep.doubleValue() : 1.0 / 3;
-    int comp = e;
-    if (irisMul != 1.0) comp = e + (int) Math.round(Math.log(irisMul) / Math.log(2) / evSt);
-    if (evRange != null) comp = Math.max(evRange.getLower(), Math.min(evRange.getUpper(), comp));
-    final int aeComp = comp;
     final long frame = 1_000_000_000L / Math.max(1, f);
     final boolean lockAe = aeLock, lockAwb = awbLock || (recording && pb("wblock", true));
     final int nr = pi("nr", 2), edge = pi("edge", 1), stab = pi("stab", 2), flick = pi("flicker", 0);
@@ -419,7 +435,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
           long rE = refExp > 0 ? refExp : (lastExp != null ? lastExp : frame / 2);
           int rI = refIso > 0 ? refIso : (lastIso != null ? lastIso : 400);
           double evMul = Math.pow(2, e * (evStep != null ? evStep.doubleValue() : 1.0 / 3));
-          double target = (double) rE * rI * evMul * irisMul;
+          double target = (double) rE * rI * evMul;
           long maxExp = frame; if (expRange != null) maxExp = Math.min(maxExp, expRange.getUpper());
           long minExp = expRange != null ? expRange.getLower() : 10_000L;
           int minIso = isoRange != null ? isoRange.getLower() : 50, maxIso = isoRange != null ? isoRange.getUpper() : 3200;
@@ -434,11 +450,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
           bld.set(CaptureRequest.SENSOR_FRAME_DURATION, frame);
         } else {
           bld.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON);
-          bld.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, aeComp);
+          bld.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, e);
           bld.set(CaptureRequest.CONTROL_AE_LOCK, lockAe);
           if (fpsRange != null) bld.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fpsRange);
         }
-        if (realIris && ir != null) bld.set(CaptureRequest.LENS_APERTURE, ir);
         if (wk == null) bld.set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_AUTO);
         else bld.set(CaptureRequest.CONTROL_AWB_MODE, WB_PRESET_MODE[nearestPreset(wk)]);
         bld.set(CaptureRequest.CONTROL_AWB_LOCK, lockAwb && wk == null);
@@ -496,9 +511,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
     baseFilter.setTint(tint / 10f);
     baseFilter.setProfile(pi("profile", 0));
     baseFilter.setColorSpace(pi("cspace", 0));
-    // íris virtual: fechar a íris diminui o desfoque, como numa lente de verdade
-    float irisK = (irisN != null && fNumber > 0 && !hasRealIris()) ? Math.min(1f, fNumber / irisN) : 1f;
-    baseFilter.setBlur(pf("blur", 0f) * irisK);
+    baseFilter.setBlur(pf("blur", 0f));
     baseFilter.setFocusRadius(pf("blurRadius", 0.2f));
     baseFilter.setLook(0);
     baseFilter.setAmount(1f);
@@ -557,19 +570,59 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
   static int clamp255(float v) { return (int) Math.max(0, Math.min(255, v)); }
 
   // ---------- áudio ----------
-  void measureAudio(byte[] pcm) {
+  // Monitor do microfone para os medidores quando não está gravando nem ao vivo
+  // (o microfone do encoder só liga ao gravar/transmitir).
+  volatile boolean monRun = false; Thread monThread;
+
+  void startAudioMonitor() {
+    if (monRun || stream == null || !hasPerms() || !pb("audio", true)) return;
+    if (stream.isRecording() || isLive()) return;
+    monRun = true;
+    final boolean st = pb("stereo", true);
+    final float gainDb = (float) (20 * Math.log10(Math.max(0.05f, pf("gain", 1f))));
+    monThread = new Thread(() -> {
+      android.media.AudioRecord ar = null;
+      try {
+        int sr = 48000;
+        int ch = st ? android.media.AudioFormat.CHANNEL_IN_STEREO : android.media.AudioFormat.CHANNEL_IN_MONO;
+        int min = android.media.AudioRecord.getMinBufferSize(sr, ch, android.media.AudioFormat.ENCODING_PCM_16BIT);
+        ar = new android.media.AudioRecord(android.media.MediaRecorder.AudioSource.MIC, sr, ch, android.media.AudioFormat.ENCODING_PCM_16BIT, Math.max(min, 8192) * 2);
+        ar.startRecording();
+        byte[] buf = new byte[3840];
+        while (monRun) {
+          int n = ar.read(buf, 0, buf.length);
+          if (n > 0) measureAudio(buf, n, gainDb);
+        }
+      } catch (Throwable ignored) {
+      } finally {
+        if (ar != null) { try { ar.stop(); } catch (Throwable ignored) { } ar.release(); }
+        meter.setLevels(-60, -60);
+      }
+    }, "jd-audio-meter");
+    monThread.start();
+  }
+
+  void stopAudioMonitor() {
+    monRun = false;
+    Thread t = monThread; monThread = null;
+    if (t != null) { try { t.join(700); } catch (InterruptedException ignored) { } }
+  }
+
+  void measureAudio(byte[] pcm) { measureAudio(pcm, pcm.length, 0f); }
+
+  void measureAudio(byte[] pcm, int len, float gainDb) {
     long now = SystemClock.uptimeMillis();
     if (now - lastMeter < 45) return;
     lastMeter = now;
     boolean stereo = pb("stereo", true);
     int pl = 0, pr = 0;
-    for (int i = 0; i + 1 < pcm.length; i += 2) {
+    for (int i = 0; i + 1 < len; i += 2) {
       int s = Math.abs((short) ((pcm[i] & 0xFF) | (pcm[i + 1] << 8)));
       if (!stereo || ((i / 2) % 2 == 0)) pl = Math.max(pl, s); else pr = Math.max(pr, s);
     }
     if (!stereo) pr = pl;
-    float dl = pl <= 0 ? -60 : (float) (20 * Math.log10(pl / 32768.0));
-    float dr = pr <= 0 ? -60 : (float) (20 * Math.log10(pr / 32768.0));
+    float dl = pl <= 0 ? -60 : (float) (20 * Math.log10(pl / 32768.0)) + gainDb;
+    float dr = pr <= 0 ? -60 : (float) (20 * Math.log10(pr / 32768.0)) + gainDb;
     meter.setLevels(dl, dr);
   }
 
@@ -684,6 +737,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
       String name = String.format(Locale.US, "JD_A001_C%03d_%s.mp4", n, new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date()));
       recPath = new File(dir, name).getAbsolutePath();
       try {
+        stopAudioMonitor();
         stream.startRecord(recPath, new RecordController.Listener() {
           @Override public void onStatusChange(RecordController.Status status) { }
           @Override public void onError(Exception e) { ui.post(() -> toast("Erro na gravação: " + (e == null ? "" : e.getMessage()))); }
@@ -697,6 +751,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
       try { stream.stopRecord(); } catch (Throwable ignored) { }
       recording = false;
       setDim(false);
+      ui.postDelayed(this::startAudioMonitor, 500);
       final String p = recPath;
       new Thread(() -> saveToGallery(p)).start();
       if (pb("wblock", true)) applyManual();
@@ -846,6 +901,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
 
   void connectDestinations() {
     int started = 0;
+    stopAudioMonitor();
     for (int i = 0; i < DESTS.length; i++) {
       if (!pb("d" + i + "on", false)) continue;
       String url = ps("d" + i + "url", DESTS[i][1]).trim(), key = ps("d" + i + "key", "").trim();
@@ -880,6 +936,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
     try { stream.stopStream(); } catch (Throwable ignored) { }
     liveBitrate = 0;
     if (liveForceH264) { liveForceH264 = false; if (!stream.isRecording()) restartCamera(); }
+    ui.postDelayed(this::startAudioMonitor, 800);
     updateLiveStatus(); updateRecButton();
     if (page == 2) buildLive();
   }
@@ -920,6 +977,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
     surface.setOnTouchListener(this::onPreviewTouch);
 
     LinearLayout top = vbox();
+    topBar = top;
     GradientDrawable tg = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{0xE6000000, 0x00000000});
     top.setBackground(tg);
     top.setPadding(dp(10), dp(8), dp(10), dp(18));
@@ -998,7 +1056,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
     bRec.setOnClickListener(v -> toggleRec());
     tools.addView(recWrap, new LinearLayout.LayoutParams(dp(66), dp(66)));
     iEv = tool(tools, Views.IconView.EV, () -> togglePanel("ev")); iEv.setBadge("A");
-    iAe = tool(tools, Views.IconView.AE, () -> { aeLock = !aeLock; applyManual(); updateParams(); toast(aeLock ? "Exposição travada" : "Exposição automática"); });
+    iAe = tool(tools, Views.IconView.AE, () -> togglePanel("dof"));
     iAe.setBadge("A");
     iGuides = tool(tools, Views.IconView.GUIDES, () -> togglePanel("guides"));
     bottom.addView(tools, new LinearLayout.LayoutParams(-1, -2));
@@ -1095,7 +1153,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
       case "lens": return focalEq > 0 ? Math.round(focalEq * zoom) + "mm" : String.format(Locale.US, "%.1fx", zoom);
       case "fps": return String.valueOf(fps());
       case "shutter": return shutterText(shutterNs != null ? shutterNs : (lastExp != null ? lastExp : 1_000_000_000L / (2L * fps())));
-      case "iris": { float n = irisN != null ? irisN : fNumber; return n > 0 ? String.format(Locale.US, "f%.1f", n).replace('.', ',') : "—"; }
+      case "iris": return fNumber > 0 ? String.format(Locale.US, "f%.1f", fNumber).replace('.', ',') : "—";
       case "iso": return String.valueOf(iso != null ? iso : (lastIso != null ? lastIso : 0));
       case "wb": return wbK != null ? wbK + "K" : "AUTO";
       case "tint": return String.valueOf(tint);
@@ -1103,14 +1161,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
     }
   }
 
-  boolean hasRealIris() { return apertures != null && apertures.length > 1; }
-
   boolean paramAuto(String k) {
     switch (k) {
       case "shutter": return shutterNs == null;
       case "iso": return iso == null;
       case "wb": return wbK == null;
-      case "iris": return irisN == null;
       default: return false;
     }
   }
@@ -1126,11 +1181,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
       a.setVisibility(paramAuto(k) ? View.VISIBLE : View.GONE);
       boolean sel = k.equals(openPanel);
       cell.setBackground(sel ? round(Views.BLUE, 6) : null);
-      v.setTextColor(INK);
+      v.setTextColor("iris".equals(k) ? 0xFF9AA0AC : INK);
     }
     iEv.setBadge(ev == 0 ? "A" : evText());
-    iAe.setBadge(aeLock ? "L" : "A");
-    iAe.setActive(aeLock);
+    iAe.setBadge(focus == null ? "A" : "M");
+    iAe.setActive("dof".equals(openPanel));
     iLut.setActive(pb("lookOn", true) && (pi("look", 0) != 0 || !ps("lut", "").isEmpty()));
     iFocus.setActive(focus != null || pf("blur", 0f) > 0);
     iGuides.setActive(pf("guide", 0f) > 0);
@@ -1354,28 +1409,16 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
             v -> { ev = (int) Math.round(v); applyManual(); });
         LinearLayout row = presetRow(box);
         chipsOf(row).addView(text("Compensação de exposição (EV)", 12, DIM));
+        addPreset(row, aeLock ? "AE travada" : "Travar AE", aeLock, () -> { aeLock = !aeLock; applyManual(); updateParams(); showPanel("ev"); });
         addAuto(row, ev == 0, () -> { ev = 0; applyManual(); showPanel("ev"); });
         content = box; break;
       }
       case "iris": {
-        if (fNumber <= 0) { unsupported("íris"); return; }
-        LinearLayout box = new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL);
-        boolean real = hasRealIris();
-        TextView info = text(real ? "Abertura real da lente" : String.format(Locale.US, "Íris virtual · lente f/%.1f fixa: fechar a íris escurece a imagem como numa câmera", fNumber).replace('.', ','), 12, DIM);
-        info.setPadding(dp(16), dp(10), dp(16), dp(6));
-        box.addView(info);
-        LinearLayout row = presetRow(box);
-        java.util.List<Float> list = new java.util.ArrayList<>();
-        if (real) { for (float a : apertures) list.add(a); }
-        else { list.add(fNumber); for (float a : new float[]{2f, 2.8f, 4f, 5.6f, 8f, 11f, 16f}) if (a > fNumber + 0.05f) list.add(a); }
-        for (final Float a : list) {
-          boolean on = irisN != null ? Math.abs(irisN - a) < 0.05f : false;
-          addPreset(row, String.format(Locale.US, "f/%.1f", a).replace('.', ','), on, () -> { irisN = a; applyManual(); updateParams(); showPanel("iris"); });
-        }
-        addAuto(row, irisN == null, () -> { irisN = null; applyManual(); updateParams(); showPanel("iris"); });
-        content = box; break;
+        toast(fNumber > 0 ? String.format(Locale.US, "A abertura desta lente é fixa (f/%.1f). Para desfocar o fundo use FOCO → Desfoque de fundo.", fNumber) : "Abertura fixa nesta lente.");
+        openPanel = null; return;
       }
       case "lens": content = lensPanel(); break;
+      case "dof": content = dofPanel(); break;
       case "focus": content = focusPanel(); break;
       case "lut": content = lutPanel(); break;
       case "audio": content = audioPanel(); break;
@@ -1430,6 +1473,34 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
       });
     }
     if (lenses.isEmpty()) addPreset(row, "Trocar câmera", false, () -> switchCamera(null));
+    return box;
+  }
+
+  /** Foco e desfoque, como a régua de foco da Blackmagic: distância (∞ … perto) + quanto o fundo desfoca. */
+  View dofPanel() {
+    LinearLayout box = vbox();
+    if (minFocus > 0) {
+      double cur = focus != null ? focus : (lastFocus != null ? lastFocus : 0);
+      box.addView(rulerPanel(false, 0, minFocus, cur, focus == null,
+          v -> v < 0.01 ? "∞" : (1 / v >= 1 ? String.format(Locale.US, "%.1fm", 1 / v) : Math.round(100 / v) + "cm").replace('.', ','),
+          new String[]{"∞", "5m", "2m", "1m", "50cm"}, new double[]{0, 0.2, 0.5, 1, 2},
+          v -> { focus = (float) v; applyManual(); updateParams(); }));
+      LinearLayout row = presetRow(box);
+      chipsOf(row).addView(text("Foco  ", 12, DIM));
+      addPreset(row, "∞", focus != null && focus < 0.01f, () -> { focus = 0f; applyManual(); showPanel("dof"); });
+      addAuto(row, focus == null, () -> { focus = null; applyManual(); showPanel("dof"); });
+    } else {
+      TextView t = text("Esta lente não tem foco manual. Toque na imagem para focar.", 12, DIM); t.setPadding(dp(12), dp(10), 0, dp(6)); box.addView(t);
+    }
+    box.addView(rulerPanel(false, 0, 100, pf("blur", 0f) * 100, false,
+        v -> v < 1 ? "Desfoque OFF" : "Desfoque " + String.format(Locale.US, "f/%.1f", 16 * Math.pow(1.2 / 16, v / 100)).replace('.', ','),
+        new String[]{"OFF", "f/8", "f/4", "f/2", "f/1,2"}, new double[]{0, 27, 53, 80, 100},
+        v -> { put("blur", (float) (v / 100)); applyBase(); }));
+    LinearLayout row2 = presetRow(box);
+    chipsOf(row2).addView(text("Área nítida  ", 12, DIM));
+    String[] rn = {"Pequena", "Média", "Grande"}; float[] rv = {0.12f, 0.2f, 0.32f};
+    float cr = pf("blurRadius", 0.2f);
+    for (int i = 0; i < rn.length; i++) { final float r = rv[i]; addPreset(row2, rn[i], Math.abs(cr - r) < 0.02f, () -> { put("blurRadius", r); applyBase(); showPanel("dof"); }); }
     return box;
   }
 
@@ -1972,7 +2043,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
     switch (key) {
       case "lutrec": if (lookFilter != null) { try { lookFilter.setRenderMode(pb("lutrec", true) ? RenderMode.ALL : RenderMode.PREVIEW); } catch (Throwable ignored) { } } break;
       case "hist": if (pb("hist", true)) startHistogram(); else stopHistogram(); break;
-      case "audio": if (mic != null) { try { if (pb("audio", true)) mic.unMute(); else mic.mute(); } catch (Throwable ignored) { } } break;
+      case "audio": if (mic != null) { try { if (pb("audio", true)) mic.unMute(); else mic.mute(); } catch (Throwable ignored) { } }
+        stopAudioMonitor(); startAudioMonitor(); break;
+      case "stereo": case "sr": stopAudioMonitor(); ui.postDelayed(this::startAudioMonitor, 1500); break;
       case "profile": case "cspace": applyBase(); break;
       case "tl": toast(pb("tl", false) ? "Time-lapse ligado: o botão REC grava em time-lapse" : "Time-lapse desligado"); break;
       case "zebra": case "zl": case "peak": case "pc": case "falsecolor": applyAssist(); break;
@@ -2035,11 +2108,13 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
       if (g == null) g = sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
       if (g != null) sm.registerListener(this, g, SensorManager.SENSOR_DELAY_UI);
     } catch (Throwable ignored) { }
+    if (stream != null && surfaceReady) ui.postDelayed(this::startAudioMonitor, 600);
   }
 
   @Override protected void onPause() {
     super.onPause();
     if (tlRunning) toggleTimelapse();
+    stopAudioMonitor();
     try { ((SensorManager) getSystemService(SENSOR_SERVICE)).unregisterListener(this); } catch (Throwable ignored) { }
   }
 
