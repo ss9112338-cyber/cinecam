@@ -128,6 +128,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
   Long shutterNs = null; Integer iso = null; int ev = 0; Integer wbK = null; int tint = 0; Float focus = null; float zoom = 1f;
   boolean aeLock = false, awbLock = false, torch = false;
   volatile Long lastExp = null; volatile Integer lastIso = null; volatile Float lastFocus = null;
+  volatile long refExp = 0; volatile int refIso = 0;
   Range<Long> expRange; Range<Integer> isoRange; Range<Integer> evRange; Rational evStep; float minFocus = 0f;
   Range<Float> zoomRange; boolean manualSensor = false; float fNumber = 0f; float focalEq = 0f;
   List<Range<Integer>> fpsRanges = new ArrayList<>();
@@ -234,6 +235,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
         if (e != null) lastExp = e;
         if (s != null) lastIso = s;
         if (f != null) lastFocus = f;
+        Integer aem = request.get(CaptureRequest.CONTROL_AE_MODE);
+        if (e != null && s != null && (aem == null || aem != CaptureRequest.CONTROL_AE_MODE_OFF)) { refExp = e; refIso = s; }
         return Unit.INSTANCE;
       });
     } catch (Throwable ignored) { }
@@ -403,8 +406,19 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
     try {
       cam.setCustomRequest(bld -> {
         if (manual) {
-          long exp = sh != null ? sh : (lastExp != null ? Math.min(lastExp, frame) : frame / 2);
-          int sens = is != null ? is : (lastIso != null ? lastIso : 400);
+          // Exposição de referência medida pelo automático: o valor que fica em "A" compensa o manual.
+          long rE = refExp > 0 ? refExp : (lastExp != null ? lastExp : frame / 2);
+          int rI = refIso > 0 ? refIso : (lastIso != null ? lastIso : 400);
+          double evMul = Math.pow(2, e * (evStep != null ? evStep.doubleValue() : 1.0 / 3));
+          double target = (double) rE * rI * evMul;
+          long maxExp = frame; if (expRange != null) maxExp = Math.min(maxExp, expRange.getUpper());
+          long minExp = expRange != null ? expRange.getLower() : 10_000L;
+          int minIso = isoRange != null ? isoRange.getLower() : 50, maxIso = isoRange != null ? isoRange.getUpper() : 3200;
+          long exp; int sens;
+          if (sh != null) exp = Math.max(minExp, Math.min(maxExp, sh));
+          else exp = Math.max(minExp, Math.min(maxExp, (long) (target / Math.max(1, is))));
+          if (is != null) sens = Math.max(minIso, Math.min(maxIso, is));
+          else sens = (int) Math.max(minIso, Math.min(maxIso, Math.round(target / Math.max(1L, exp))));
           bld.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF);
           bld.set(CaptureRequest.SENSOR_EXPOSURE_TIME, exp);
           bld.set(CaptureRequest.SENSOR_SENSITIVITY, sens);
@@ -471,6 +485,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
     if (baseFilter == null) return;
     baseFilter.setTint(tint / 10f);
     baseFilter.setProfile(pi("profile", 0));
+    baseFilter.setColorSpace(pi("cspace", 0));
     baseFilter.setBlur(pf("blur", 0f));
     baseFilter.setFocusRadius(pf("blurRadius", 0.2f));
     baseFilter.setLook(0);
@@ -648,6 +663,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
   // =====================================================================
   void toggleRec() {
     if (stream == null) return;
+    if (tlRunning || (pb("tl", false) && !stream.isRecording())) { toggleTimelapse(); return; }
     if (!stream.isRecording()) {
       File dir = getExternalFilesDir(Environment.DIRECTORY_MOVIES);
       if (dir == null) dir = getFilesDir();
@@ -674,6 +690,60 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
       if (pb("wblock", true)) applyManual();
     }
     updateRecButton();
+  }
+
+  // ---------- Time-lapse: 1 quadro a cada X segundos, vídeo final a 30 fps ----------
+  volatile boolean tlRunning = false; volatile TimelapseEncoder tlEnc; android.os.HandlerThread tlThread; volatile android.os.Handler tlH;
+  static final long[] TL_MS = {500, 1000, 2000, 5000, 10000, 30000, 60000};
+  static final String[] TL_LBL = {"0,5 s", "1 s", "2 s", "5 s", "10 s", "30 s", "1 min"};
+  int tlIdx() { return Math.max(0, Math.min(TL_MS.length - 1, pi("tli", 1))); }
+
+  void toggleTimelapse() {
+    if (!tlRunning) {
+      File dir = getExternalFilesDir(Environment.DIRECTORY_MOVIES);
+      if (dir == null) dir = getFilesDir();
+      dir.mkdirs();
+      int n = pi("clip", 1); put("clip", n + 1);
+      recPath = new File(dir, String.format(Locale.US, "JD_TL_C%03d_%s.mp4", n, new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date()))).getAbsolutePath();
+      tlThread = new android.os.HandlerThread("timelapse"); tlThread.start();
+      tlH = new android.os.Handler(tlThread.getLooper());
+      tlEnc = null; tlRunning = true;
+      recording = true; recStart = SystemClock.elapsedRealtime();
+      toast("Time-lapse: 1 quadro a cada " + TL_LBL[tlIdx()]);
+      tlTick();
+    } else {
+      tlRunning = false; recording = false; setDim(false);
+      final String p = recPath; final android.os.HandlerThread th = tlThread;
+      tlH.post(() -> {
+        TimelapseEncoder enc = tlEnc; tlEnc = null;
+        if (enc != null) { enc.finish(); saveToGallery(p); }
+        else ui.post(() -> toast("Time-lapse muito curto: nenhum quadro captado."));
+        th.quitSafely();
+      });
+    }
+    updateRecButton();
+  }
+
+  void tlTick() {
+    if (!tlRunning || stream == null) return;
+    final android.os.Handler h = tlH; final String path = recPath;
+    try {
+      stream.getGlInterface().takePhoto(bmp -> {
+        if (bmp == null || h == null) return;
+        h.post(() -> {
+          try {
+            if (tlRunning) {
+              if (tlEnc == null) tlEnc = new TimelapseEncoder(path, bmp.getWidth(), bmp.getHeight(), 30, bitrate());
+              tlEnc.addFrame(bmp);
+            }
+          } catch (Throwable ex) {
+            ui.post(() -> toast("Erro no time-lapse: " + ex.getMessage()));
+          }
+          bmp.recycle();
+        });
+      });
+    } catch (Throwable ignored) { }
+    ui.postDelayed(this::tlTick, TL_MS[tlIdx()]);
   }
 
   void saveToGallery(String path) {
@@ -1756,6 +1826,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
       {"c", "fps", "Quadros por segundo", new Integer[]{24, 25, 30, 50, 60}, new String[]{"24", "25", "30", "50", "60"}, 30, true},
       {"c", "q", "Taxa de bits", new Integer[]{0, 1, 2, 3}, new String[]{"Máxima", "Alta", "Média", "Baixa"}, 1, true},
       {"t", "vert", "Vídeo vertical (9:16)", true, true},
+      {"c", "cspace", "Espaço de cor", new Integer[]{0, 1, 2}, new String[]{"Rec.709 (padrão)", "BT.2020 HLG (curva HDR)", "C-Log (log para colorir)"}, 0, false},
+      {"t", "tl", "Gravação de time-lapse", false, false},
+      {"c", "tli", "Time-lapse: captar 1 quadro a cada", new Integer[]{0, 1, 2, 3, 4, 5, 6}, new String[]{"0,5 s", "1 s", "2 s", "5 s", "10 s", "30 s", "1 min"}, 1, false},
       {"t", "volrec", "Usar botão de volume para gravar", true, false},
       {"t", "dim", "Deslizar na tela reduz o brilho ao gravar", true, false},
       {"t", "wblock", "Travar balanço de branco ao gravar", true, false},
@@ -1871,7 +1944,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
       case "lutrec": if (lookFilter != null) { try { lookFilter.setRenderMode(pb("lutrec", true) ? RenderMode.ALL : RenderMode.PREVIEW); } catch (Throwable ignored) { } } break;
       case "hist": if (pb("hist", true)) startHistogram(); else stopHistogram(); break;
       case "audio": if (mic != null) { try { if (pb("audio", true)) mic.unMute(); else mic.mute(); } catch (Throwable ignored) { } } break;
-      case "profile": applyBase(); break;
+      case "profile": case "cspace": applyBase(); break;
+      case "tl": toast(pb("tl", false) ? "Time-lapse ligado: o botão REC grava em time-lapse" : "Time-lapse desligado"); break;
       case "zebra": case "zl": case "peak": case "pc": case "falsecolor": applyAssist(); break;
       case "livestatus": updateLiveStatus(); break;
       default: break;
@@ -1936,6 +2010,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
 
   @Override protected void onPause() {
     super.onPause();
+    if (tlRunning) toggleTimelapse();
     try { ((SensorManager) getSystemService(SENSOR_SERVICE)).unregisterListener(this); } catch (Throwable ignored) { }
   }
 
