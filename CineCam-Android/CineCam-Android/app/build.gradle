@@ -1,0 +1,57 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.cinecam.app'
+    compileSdk 36
+
+    defaultConfig {
+        applicationId 'com.cinecam.app'
+        minSdk 26
+        targetSdk 35
+        versionCode 1
+        versionName '1.0'
+    }
+
+    signingConfigs {
+        cine {
+            storeFile file('cinecam.keystore')
+            storePassword 'cinecam123'
+            keyAlias 'cinecam'
+            keyPassword 'cinecam123'
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.cine
+        }
+        debug {
+            signingConfig signingConfigs.cine
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    packaging {
+        resources {
+            excludes += ['META-INF/versions/9/OSGI-INF/MANIFEST.MF', 'META-INF/DEPENDENCIES',
+                         'META-INF/LICENSE*', 'META-INF/NOTICE*', 'META-INF/*.kotlin_module']
+        }
+    }
+
+    lint {
+        abortOnError false
+        checkReleaseBuilds false
+    }
+}
+
+dependencies {
+    implementation 'com.github.pedroSG94.RootEncoder:library:2.8.2'
+    implementation 'org.jetbrains.kotlin:kotlin-stdlib:2.2.0'
+}
