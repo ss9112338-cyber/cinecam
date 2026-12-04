@@ -932,6 +932,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
     }
 
     setContentView(root);
+    root.setOnApplyWindowInsetsListener((v, ins) -> {
+      v.setPadding(ins.getSystemWindowInsetLeft(), ins.getSystemWindowInsetTop(), ins.getSystemWindowInsetRight(), ins.getSystemWindowInsetBottom());
+      return ins.consumeSystemWindowInsets();
+    });
+    root.requestApplyInsets();
     applyOverlayPrefs();
     updateParams(); updateRecButton(); updateTop(); showPage(0);
   }
@@ -1303,9 +1308,24 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
       box = vbox(); box.setPadding(0, dp(10), 0, 0);
     }
     LinearLayout row = presetRow(box);
+    if (zoomRange != null) {
+      float zmin = zoomRange.getLower(), zmax = zoomRange.getUpper();
+      float tele = Math.min(10.5f, zmax);
+      float[] zs = {zmin < 0.95f ? zmin : -1f, 1f, 3f, tele >= 5f ? tele : -1f};
+      for (float z : zs) {
+        if (z <= 0 || z > zmax + 0.01f) continue;
+        String lab = (focalEq > 0 ? Math.round(focalEq * z) + "mm  " : "") + String.format(Locale.US, "%.1fx", z).replace(".0x", "x").replace('.', ',');
+        addPreset(row, lab, Math.abs(zoom - z) < 0.06f, () -> {
+          zoom = z;
+          try { cam.setZoom(z); } catch (Throwable ignored) { }
+          updateParams(); showPanel("lens");
+        });
+      }
+    }
     String cur = String.valueOf(cam.getCurrentCameraId());
     for (String[] l : lenses) {
-      addPreset(row, l[1], l[0].equals(cur), () -> {
+      if (l[0].equals(cur)) continue;
+      addPreset(row, l[1], false, () -> {
         if (stream.isRecording()) { toast("Pare a gravação para trocar de lente."); return; }
         switchCamera(l[0]); ui.postDelayed(() -> showPanel("lens"), 1200);
       });
@@ -1709,8 +1729,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
   // =====================================================================
   View buildSettingsPage() {
     LinearLayout page = vbox(); page.setBackgroundColor(0xFF07090D);
-    TextView h = text("Configurações", 26, INK); h.setTypeface(Typeface.DEFAULT_BOLD); h.setPadding(dp(16), dp(18), dp(16), dp(8));
-    page.addView(h);
+    LinearLayout head = new LinearLayout(this); head.setGravity(Gravity.CENTER_VERTICAL); head.setPadding(dp(16), dp(14), dp(16), dp(8));
+    ImageView logo = new ImageView(this); logo.setImageResource(R.drawable.jd_logo_dark); logo.setAdjustViewBounds(true);
+    head.addView(logo, new LinearLayout.LayoutParams(dp(64), dp(40)));
+    TextView h = text("Configurações", 26, INK); h.setTypeface(Typeface.DEFAULT_BOLD); h.setPadding(dp(12), 0, 0, 0);
+    head.addView(h);
+    page.addView(head);
     EditText search = new EditText(this);
     search.setHint("Busca"); search.setSingleLine(true); search.setTextColor(INK); search.setHintTextColor(0xFF5D6577);
     search.setBackground(round(CARD, 10)); search.setPadding(dp(14), dp(10), dp(14), dp(10));
