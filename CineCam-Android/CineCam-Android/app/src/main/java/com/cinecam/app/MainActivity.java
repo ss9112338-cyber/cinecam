@@ -105,7 +105,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
   static final int[][] LOOK_SW = {{0xFF8A8F99, 0xFFD8DCE3}, {0xFF1F5E6E, 0xFFE89A4B}, {0xFF7A4A2A, 0xFFF2D39B}, {0xFF222222, 0xFFDDDDDD},
       {0xFF1A2A4A, 0xFF8FB3D9}, {0xFF6E6E6E, 0xFFB5B5B5}, {0xFFD62F5B, 0xFF2FB6D6}, {0xFF4A4A40, 0xFFC9C2A0}, {0xFF2B5F66, 0xFFD9B48F}};
   static final String[][] DESTS = {
-      {"YouTube", "rtmps://a.rtmps.youtube.com:443/live2", "YouTube Studio → Criar → Transmitir ao vivo → Chave da transmissão."},
+      {"YouTube", "rtmp://a.rtmp.youtube.com/live2", "YouTube Studio → Criar → Transmitir ao vivo → copie só a Chave da transmissão (o servidor já está certo)."},
       {"Facebook", "rtmps://live-api-s.facebook.com:443/rtmp/", "Facebook → Vídeo ao vivo → Usar chave de transmissão."},
       {"Instagram", "", "No computador: instagram.com → Criar → Vídeo ao vivo. Copie URL e chave (muda a cada live)."},
       {"TikTok", "", "TikTok LIVE Center / Transmitir pelo PC. Só contas liberadas. A chave muda a cada live."},
@@ -976,7 +976,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
       boolean retry = false;
       try { retry = stream.getStreamClient(MultiType.RTMP, i).reTry(5000L, reason, null); } catch (Throwable ignored) { }
       if (retry) setState(i, "reconectando…");
-      else { setState(i, "falhou"); ui.post(() -> { toast(DESTS[i][0] + ": " + reason); stopDest(i); }); }
+      else {
+        setState(i, "falhou");
+        String hint = reason != null && (reason.contains("End of stream") || reason.contains("configure")) ? "\nO servidor fechou a conexão: confira se a chave é da live atual (sem espaços) e se a live foi criada na plataforma." : "";
+        ui.post(() -> { toast(DESTS[i][0] + ": " + reason + hint); stopDest(i); });
+      }
     }
     @Override public void onDisconnect() { if (destActive[i]) setState(i, "desconectado"); }
     @Override public void onAuthError() { setState(i, "chave recusada"); ui.post(() -> { toast(DESTS[i][0] + ": chave recusada"); stopDest(i); }); }
@@ -1008,9 +1012,14 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
       String url = ps("d" + i + "url", DESTS[i][1]).trim(), key = ps("d" + i + "key", "").trim();
       if (url.isEmpty() || key.isEmpty()) continue;
       key = key.replaceAll("\\s+", "");
-      if (url.equals("rtmp://a.rtmp.youtube.com/live2")) url = DESTS[0][1];
+      // YouTube: sempre o servidor principal. O de "backup" (b.rtmp...?backup=1) com a chave colada no fim quebra a conexão.
+      if (i == 0 || url.contains("youtube.com")) url = "rtmp://a.rtmp.youtube.com/live2";
+      // servidor com "?parametros": a chave entra antes dos parâmetros
+      String query = "";
+      int qi = url.indexOf('?');
+      if (qi >= 0 && i != 0) { query = url.substring(qi); url = url.substring(0, qi); }
       // se a pessoa colou o link completo (servidor + chave) no campo da chave, usa direto
-      String endpoint = key.startsWith("rtmp") ? key : url.replaceAll("/+$", "") + "/" + key.replaceAll("^/+", "");
+      String endpoint = key.startsWith("rtmp") ? key : url.replaceAll("/+$", "") + "/" + key.replaceAll("^/+", "") + query;
       try { stream.startStream(MultiType.RTMP, i, endpoint); destActive[i] = true; destState[i] = "conectando…"; started++; }
       catch (Throwable e) { toast(DESTS[i][0] + ": " + e.getMessage()); }
     }
