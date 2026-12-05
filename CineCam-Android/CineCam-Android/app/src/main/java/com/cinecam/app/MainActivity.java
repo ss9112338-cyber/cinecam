@@ -186,6 +186,15 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
       }
     } catch (Throwable ignored) { }
     try { stream.getGlInterface().setAutoHandleOrientation(!forced); } catch (Throwable ignored) { }
+    // pré-visualização sem esticar: mantém a proporção real do vídeo (faixas pretas se a tela for mais comprida)
+    try {
+      Object gl = stream.getGlInterface();
+      for (java.lang.reflect.Method m : gl.getClass().getMethods()) {
+        if (!m.getName().equals("setAspectRatioMode") || m.getParameterTypes().length != 1 || !m.getParameterTypes()[0].isEnum()) continue;
+        for (Object e : m.getParameterTypes()[0].getEnumConstants())
+          if (((Enum<?>) e).name().equalsIgnoreCase("Adjust")) m.invoke(gl, e);
+      }
+    } catch (Throwable ignored) { }
   }
   Views.OverlayView overlay;
   Views.HistogramView hist;
