@@ -239,7 +239,16 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
     if (r == 2160) v = Math.min(v, 100);   // acima disso o codificador do celular começa a perder quadros
     return v * 1_000_000;
   }
-  int liveBitrateBps() { return pi("livebr", 6) * 1_000_000; }
+  /** Taxa da live: "Auto" escolhe pela resolução e fps (recomendações do YouTube); ou o valor fixo escolhido. */
+  int liveBitrateBps() {
+    int v = pi("livebr", 0);
+    if (v <= 0) {
+      int h = pi("liveres", 1080);
+      v = h <= 720 ? 4 : h <= 1080 ? 8 : h <= 1440 ? 14 : 25;
+      if (fps() >= 50) v = v * 3 / 2;
+    }
+    return v * 1_000_000;
+  }
 
   boolean hasPerms() {
     return checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
@@ -296,9 +305,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
 
   int[] size() {
     int h = res();
-    // live sempre em até 1080p: 4K em H.264 ao vivo trava o codificador e a conexão nunca sai do "conectando"
-    if ((liveForceH264 || isLive()) && h > 1080) h = 1080;
-    int w = h == 720 ? 1280 : h == 2160 ? 3840 : 1920;
+    // na live vale a "Resolução da live" (padrão 1080p Full HD; 1440p e 4K para YouTube)
+    if (liveForceH264 || isLive()) h = pi("liveres", 1080);
+    int w = h == 720 ? 1280 : h == 1440 ? 2560 : h == 2160 ? 3840 : 1920;
     return new int[]{w, h};
   }
 
@@ -313,7 +322,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
       toast("Este celular não aceitou " + fps() + " fps em " + res() + "p. Usando 30 fps.");
       put("fps", 30); ok = tryPrepare(s[0], s[1], 30);
     }
-    if (!ok && res() > 1080) {
+    if (!ok && (liveForceH264 || isLive()) && pi("liveres", 1080) > 1080) {
+      toast("Este celular não aceitou essa resolução na live. Usando 1080p.");
+      put("liveres", 1080); s = size(); ok = tryPrepare(s[0], s[1], fps());
+    }
+    if (!ok && res() > 1080 && !(liveForceH264 || isLive())) {
       toast("4K não suportado aqui. Usando 1080p.");
       put("res", 1080); s = size(); ok = tryPrepare(s[0], s[1], fps());
     }
@@ -1987,15 +2000,33 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
     liveBody.addView(liveStatusView, new LinearLayout.LayoutParams(-1, -2));
 
     sectionTitle(liveBody, "Qualidade da live");
+    TextView rl = text("Resolução", 12, DIM); rl.setPadding(dp(2), 0, 0, dp(6)); liveBody.addView(rl);
+    LinearLayout rq = new LinearLayout(this);
+    int curRes = pi("liveres", 1080);
+    int[] rv = {720, 1080, 1440, 2160};
+    String[] rn = {"720p HD", "1080p Full HD", "1440p 2K", "4K"};
+    for (int i = 0; i < rv.length; i++) {
+      final int v = rv[i];
+      TextView c = chip(rn[i], v == curRes);
+      c.setOnClickListener(x -> {
+        if (isLive()) { toast("Encerre a live para mudar."); return; }
+        put("liveres", v);
+        if (v > 1080) toast("2K e 4K: só o YouTube recebe. Precisa de internet boa (Wi-Fi ou 5G forte).");
+        buildLive();
+      });
+      LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2); lp.rightMargin = dp(6); rq.addView(c, lp);
+    }
+    HorizontalScrollView hr = new HorizontalScrollView(this); hr.addView(rq); liveBody.addView(hr);
+    TextView bl = text("Taxa de bits", 12, DIM); bl.setPadding(dp(2), dp(10), 0, dp(6)); liveBody.addView(bl);
     LinearLayout q = new LinearLayout(this);
-    int cur = pi("livebr", 6);
-    for (int v : new int[]{3, 4, 6, 8, 12}) {
-      TextView c = chip(v + " Mb/s", v == cur);
+    int cur = pi("livebr", 0);
+    for (int v : new int[]{0, 4, 6, 8, 12, 16, 25, 35}) {
+      TextView c = chip(v == 0 ? "Auto (recomendado)" : v + " Mb/s", v == cur);
       c.setOnClickListener(x -> { if (isLive()) { toast("Encerre a live para mudar."); return; } put("livebr", v); buildLive(); });
       LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2); lp.rightMargin = dp(6); q.addView(c, lp);
     }
     HorizontalScrollView hq = new HorizontalScrollView(this); hq.addView(q); liveBody.addView(hq);
-    TextView tip = text("Dica: Instagram e TikTok → vídeo vertical, 4 a 6 Mb/s. YouTube → até 12 Mb/s. A live sai em H.264.", 11, DIM);
+    TextView tip = text("Alta qualidade: 1080p com Auto já fica nítido no YouTube, Facebook, Instagram e TikTok. 2K/4K só no YouTube e com internet rápida. A live sai em H.264.", 11, DIM);
     tip.setPadding(0, dp(6), 0, 0); liveBody.addView(tip);
 
     sectionTitle(liveBody, "Onde você quer transmitir?");
