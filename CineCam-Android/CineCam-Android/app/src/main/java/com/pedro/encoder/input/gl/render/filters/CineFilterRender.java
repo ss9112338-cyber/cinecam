@@ -43,6 +43,7 @@ public class CineFilterRender extends BaseFilterRender {
       "uniform vec2 uTexel;\n" +
       "uniform vec3 uWB;\n" +
       "uniform float uCSpace;\n" +
+      "uniform float uTaps;\n" +
       "float lu(vec3 c){return dot(c,vec3(.2126,.7152,.0722));}\n" +
       "vec3 sat(vec3 c,float s){return mix(vec3(lu(c)),c,s);}\n" +
       "vec3 sc(vec3 c,float k){return mix(c,c*c*(3.-2.*c),k);}\n" +
@@ -60,8 +61,9 @@ public class CineFilterRender extends BaseFilterRender {
       "  vec3 acc=vec3(0.); float wsum=0.;\n" +
       "  for(int i=0;i<48;i++){\n" +
       "    float fi=float(i)+.5;\n" +
+      "    if(fi>uTaps) break;\n" +
       "    float ang=fi*2.39996;\n" +
-      "    float rr=sqrt(fi/48.)*rad;\n" +
+      "    float rr=sqrt(fi/uTaps)*rad;\n" +
       "    vec3 s=texture2D(uSampler,vTextureCoord+vec2(cos(ang),sin(ang))*rr*asp).rgb;\n" +
       "    float l=lu(s);\n" +
       "    float w=1.+10.*l*l*l*l;\n" +
@@ -107,7 +109,8 @@ public class CineFilterRender extends BaseFilterRender {
   private volatile float wbR = 1f, wbG = 1f, wbB = 1f;
 
   private volatile float cspace = 0f;
-  private int uCSpaceHandle = -1;
+  private int uCSpaceHandle = -1, uTapsHandle = -1;
+  private volatile float taps = 48f;
   private volatile float look = 0f, amount = 1f, tint = 0f, profile = 0f, blur = 0f, radius = 0.18f, focusX = 0.5f, focusY = 0.5f;
   private volatile byte[] pendingLut = null;
   private volatile int pendingN = 0;
@@ -133,6 +136,8 @@ public class CineFilterRender extends BaseFilterRender {
   public void setProfile(int p) { profile = p; }
   /** 0 = Rec.709, 1 = HLG (curva BT.2100 em 8 bits), 2 = C-Log. */
   public void setColorSpace(int s) { cspace = s; }
+  /** amostras do desfoque (menos = mais leve para 60 fps / 4K). */
+  public void setBlurQuality(int n) { taps = Math.max(8, Math.min(48, n)); }
   /** 0..1 intensidade do desfoque de fundo. */
   public void setBlur(float b) { blur = clamp01(b); }
   /** raio da área nítida, 0.05..0.6 */
@@ -167,6 +172,7 @@ public class CineFilterRender extends BaseFilterRender {
     uTexelHandle = GLES20.glGetUniformLocation(program, "uTexel");
     uWBHandle = GLES20.glGetUniformLocation(program, "uWB");
     uCSpaceHandle = GLES20.glGetUniformLocation(program, "uCSpace");
+    uTapsHandle = GLES20.glGetUniformLocation(program, "uTaps");
   }
 
   private void uploadLutIfNeeded() {
@@ -218,6 +224,7 @@ public class CineFilterRender extends BaseFilterRender {
     GLES20.glUniform1f(uTintHandle, tint);
     GLES20.glUniform1f(uProfileHandle, profile);
     GLES20.glUniform1f(uCSpaceHandle, cspace);
+    GLES20.glUniform1f(uTapsHandle, taps);
     GLES20.glUniform1f(uBlurHandle, blur);
     GLES20.glUniform2f(uFocusHandle, focusX, focusY);
     GLES20.glUniform1f(uRadiusHandle, radius);
