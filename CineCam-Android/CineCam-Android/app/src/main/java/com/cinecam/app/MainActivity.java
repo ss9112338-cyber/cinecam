@@ -128,7 +128,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
   Long shutterNs = null; Integer iso = null; int ev = 0; Integer wbK = null; int tint = 0; Float focus = null; float zoom = 1f;
   boolean aeLock = false, awbLock = false, torch = false;
   volatile Long lastExp = null; volatile Integer lastIso = null; volatile Float lastFocus = null;
-  volatile long refExp = 0; volatile int refIso = 0;
+  volatile long refExp = 0; volatile int refIso = 0; volatile long lastResultMs = 0;
   Range<Long> expRange; Range<Integer> isoRange; Range<Integer> evRange; Rational evStep; float minFocus = 0f;
   Range<Float> zoomRange; boolean manualSensor = false; float fNumber = 0f; float focalEq = 0f;
   List<Range<Integer>> fpsRanges = new ArrayList<>();
@@ -251,6 +251,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
         if (e != null) lastExp = e;
         if (s != null) lastIso = s;
         if (f != null) lastFocus = f;
+        lastResultMs = SystemClock.uptimeMillis();
         Integer aem = request.get(CaptureRequest.CONTROL_AE_MODE);
         if (e != null && s != null && (aem == null || aem != CaptureRequest.CONTROL_AE_MODE_OFF)) { refExp = e; refIso = s; }
         return Unit.INSTANCE;
@@ -402,17 +403,36 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
   void buildLensList(CameraManager m) {
     lenses.clear();
     try {
-      String[] ids = cam.camerasAvailable();
+      // Todas as câmeras: as da lista oficial + as "escondidas" que a Samsung expõe (S23 Ultra: ultra-wide, tele 3x, tele 10x).
+      java.util.LinkedHashSet<String> all = new java.util.LinkedHashSet<>();
+      try { for (String id : cam.camerasAvailable()) all.add(id); } catch (Throwable ignored) { }
+      try { for (String id : m.getCameraIdList()) all.add(id); } catch (Throwable ignored) { }
+      for (int i = 0; i < 64; i++) {
+        String id = String.valueOf(i);
+        if (all.contains(id)) continue;
+        try { if (m.getCameraCharacteristics(id) != null) all.add(id); } catch (Throwable ignored) { }
+      }
+      java.util.HashSet<String> seen = new java.util.HashSet<>();
       int front = 0;
-      for (String id : ids) {
-        CameraCharacteristics c = m.getCameraCharacteristics(id);
+      for (String id : all) {
+        CameraCharacteristics c;
+        try { c = m.getCameraCharacteristics(id); } catch (Throwable e) { continue; }
         Integer facing = c.get(CameraCharacteristics.LENS_FACING);
+        if (facing != null && facing == CameraCharacteristics.LENS_FACING_EXTERNAL) continue;
         float eq = equivFocal(c);
+        String key = facing + ":" + Math.round(eq / 2f);
+        if (!seen.add(key)) continue;
         String label;
         if (facing != null && facing == CameraCharacteristics.LENS_FACING_FRONT) label = "Frontal" + (++front > 1 ? " " + front : "");
         else label = eq > 0 ? Math.round(eq) + "mm" : "Câmera " + id;
         lenses.add(new String[]{id, label, String.valueOf(eq)});
       }
+      // ordena: traseiras da mais aberta para a mais fechada, frontais no fim
+      java.util.Collections.sort(lenses, (a, b) -> {
+        boolean fa = a[1].startsWith("Frontal"), fb = b[1].startsWith("Frontal");
+        if (fa != fb) return fa ? 1 : -1;
+        return Float.compare(Float.parseFloat(a[2]), Float.parseFloat(b[2]));
+      });
     } catch (Throwable ignored) { }
   }
 
@@ -1200,7 +1220,17 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
 
   void switchCamera(String id) {
     if (cam == null) return;
+    final String prev = String.valueOf(cam.getCurrentCameraId());
+    final long t0 = SystemClock.uptimeMillis();
     try { if (id == null) cam.switchCamera(); else cam.openCameraId(id); } catch (Throwable e) { toast("Não deu para trocar de câmera."); }
+    // se a lente escolhida não abrir (a Samsung bloqueia algumas para outros apps), volta para a anterior
+    if (id != null) ui.postDelayed(() -> {
+      if (lastResultMs < t0 && !prev.equals(id)) {
+        toast("O celular não liberou essa lente para outros apps. Use o zoom (0,6x / 3x / 10x) da câmera principal.");
+        try { cam.openCameraId(prev); } catch (Throwable ignored) { }
+        ui.postDelayed(this::afterCameraOpen, 900);
+      }
+    }, 2600);
     shutterNs = null; iso = null; autoIso = 0; focus = null; zoom = 1f; torch = false; iTorch.setActive(false);
     ui.postDelayed(this::afterCameraOpen, 900);
   }
@@ -1516,7 +1546,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
     if (zoomRange != null) {
       float zmin = zoomRange.getLower(), zmax = zoomRange.getUpper();
       float tele = Math.min(10.5f, zmax);
-      float[] zs = {zmin < 0.95f ? zmin : -1f, 1f, 3f, tele >= 5f ? tele : -1f};
+      float[] zs = {zmin < 0.95f ? zmin : -1f, 1f, 2f, 3f, tele >= 5f ? tele : -1f};
       for (float z : zs) {
         if (z <= 0 || z > zmax + 0.01f) continue;
         String lab = (focalEq > 0 ? Math.round(focalEq * z) + "mm  " : "") + String.format(Locale.US, "%.1fx", z).replace(".0x", "x").replace('.', ',');
