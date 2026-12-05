@@ -211,6 +211,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
     int[] t = r == 2160 ? new int[]{80, 60, 45, 30} : r == 720 ? new int[]{20, 12, 8, 5} : new int[]{40, 24, 16, 10};
     int v = t[Math.max(0, Math.min(3, q))];
     if (fps() >= 50) v = v * 3 / 2;
+    if (r == 2160) v = Math.min(v, 100);   // acima disso o codificador do celular começa a perder quadros
     return v * 1_000_000;
   }
   int liveBitrateBps() { return pi("livebr", 6) * 1_000_000; }
@@ -449,6 +450,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
     Range<Integer> fixed = null;
     for (Range<Integer> r : fpsRanges) if (r.getUpper() == f && (fixed == null || r.getLower() > fixed.getLower())) fixed = r;
     final Range<Integer> fpsRange = fixed;
+    final boolean hiFps = f >= 50;
     try {
       cam.setCustomRequest(bld -> {
         if (manual) {
@@ -485,18 +487,21 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
         } else {
           bld.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO);
         }
-        bld.set(CaptureRequest.NOISE_REDUCTION_MODE, nr == 2 ? CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY
-            : nr == 1 ? CaptureRequest.NOISE_REDUCTION_MODE_FAST : CaptureRequest.NOISE_REDUCTION_MODE_OFF);
-        bld.set(CaptureRequest.EDGE_MODE, edge == 2 ? CaptureRequest.EDGE_MODE_HIGH_QUALITY
-            : edge == 1 ? CaptureRequest.EDGE_MODE_FAST : CaptureRequest.EDGE_MODE_OFF);
-        bld.set(CaptureRequest.TONEMAP_MODE, CaptureRequest.TONEMAP_MODE_HIGH_QUALITY);
-        bld.set(CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE, CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE_HIGH_QUALITY);
+        // Modos "alta qualidade" do Android podem baixar a taxa de quadros: a 50/60 fps usa os modos rápidos (sem perder fps).
+        bld.set(CaptureRequest.CONTROL_CAPTURE_INTENT, CaptureRequest.CONTROL_CAPTURE_INTENT_VIDEO_RECORD);
+        if (fpsRange != null) bld.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fpsRange);
+        bld.set(CaptureRequest.NOISE_REDUCTION_MODE, nr == 2 && !hiFps ? CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY
+            : nr >= 1 ? CaptureRequest.NOISE_REDUCTION_MODE_FAST : CaptureRequest.NOISE_REDUCTION_MODE_OFF);
+        bld.set(CaptureRequest.EDGE_MODE, edge == 2 && !hiFps ? CaptureRequest.EDGE_MODE_HIGH_QUALITY
+            : edge >= 1 ? CaptureRequest.EDGE_MODE_FAST : CaptureRequest.EDGE_MODE_OFF);
+        bld.set(CaptureRequest.TONEMAP_MODE, hiFps ? CaptureRequest.TONEMAP_MODE_FAST : CaptureRequest.TONEMAP_MODE_HIGH_QUALITY);
+        bld.set(CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE, hiFps ? CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE_FAST : CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE_HIGH_QUALITY);
         bld.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, stab >= 1 ? CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON
             : CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF);
         bld.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, stab >= 2 ? CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON
             : CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF);
         if (Build.VERSION.SDK_INT >= 28) {
-          bld.set(CaptureRequest.DISTORTION_CORRECTION_MODE, dist ? CaptureRequest.DISTORTION_CORRECTION_MODE_HIGH_QUALITY
+          bld.set(CaptureRequest.DISTORTION_CORRECTION_MODE, dist ? (hiFps ? CaptureRequest.DISTORTION_CORRECTION_MODE_FAST : CaptureRequest.DISTORTION_CORRECTION_MODE_HIGH_QUALITY)
               : CaptureRequest.DISTORTION_CORRECTION_MODE_OFF);
         }
         bld.set(CaptureRequest.CONTROL_AE_ANTIBANDING_MODE, flick == 1 ? CaptureRequest.CONTROL_AE_ANTIBANDING_MODE_50HZ
@@ -581,7 +586,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
         android.view.PixelCopy.request(surface, b, res -> { if (res == android.view.PixelCopy.SUCCESS) analyzeFrame(b); }, histH);
       }
     } catch (Throwable ignored) { }
-    ui.postDelayed(histTick, 250);
+    ui.postDelayed(histTick, fps() >= 50 ? 400 : 250);
   }
 
   void analyzeFrame(Bitmap b) {
