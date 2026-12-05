@@ -104,7 +104,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
   static final int[][] LOOK_SW = {{0xFF8A8F99, 0xFFD8DCE3}, {0xFF1F5E6E, 0xFFE89A4B}, {0xFF7A4A2A, 0xFFF2D39B}, {0xFF222222, 0xFFDDDDDD},
       {0xFF1A2A4A, 0xFF8FB3D9}, {0xFF6E6E6E, 0xFFB5B5B5}, {0xFFD62F5B, 0xFF2FB6D6}, {0xFF4A4A40, 0xFFC9C2A0}, {0xFF2B5F66, 0xFFD9B48F}};
   static final String[][] DESTS = {
-      {"YouTube", "rtmp://a.rtmp.youtube.com/live2", "YouTube Studio → Criar → Transmitir ao vivo → Chave da transmissão."},
+      {"YouTube", "rtmps://a.rtmps.youtube.com:443/live2", "YouTube Studio → Criar → Transmitir ao vivo → Chave da transmissão."},
       {"Facebook", "rtmps://live-api-s.facebook.com:443/rtmp/", "Facebook → Vídeo ao vivo → Usar chave de transmissão."},
       {"Instagram", "", "No computador: instagram.com → Criar → Vídeo ao vivo. Copie URL e chave (muda a cada live)."},
       {"TikTok", "", "TikTok LIVE Center / Transmitir pelo PC. Só contas liberadas. A chave muda a cada live."},
@@ -270,7 +270,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
   }
 
   int[] size() {
-    int h = res(), w = h == 720 ? 1280 : h == 2160 ? 3840 : 1920;
+    int h = res();
+    // live sempre em até 1080p: 4K em H.264 ao vivo trava o codificador e a conexão nunca sai do "conectando"
+    if ((liveForceH264 || isLive()) && h > 1080) h = 1080;
+    int w = h == 720 ? 1280 : h == 2160 ? 3840 : 1920;
     return new int[]{w, h};
   }
 
@@ -994,12 +997,23 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
       if (!pb("d" + i + "on", false)) continue;
       String url = ps("d" + i + "url", DESTS[i][1]).trim(), key = ps("d" + i + "key", "").trim();
       if (url.isEmpty() || key.isEmpty()) continue;
-      String endpoint = url.replaceAll("/+$", "") + "/" + key.replaceAll("^/+", "");
+      key = key.replaceAll("\\s+", "");
+      if (url.equals("rtmp://a.rtmp.youtube.com/live2")) url = DESTS[0][1];
+      // se a pessoa colou o link completo (servidor + chave) no campo da chave, usa direto
+      String endpoint = key.startsWith("rtmp") ? key : url.replaceAll("/+$", "") + "/" + key.replaceAll("^/+", "");
       try { stream.startStream(MultiType.RTMP, i, endpoint); destActive[i] = true; destState[i] = "conectando…"; started++; }
       catch (Throwable e) { toast(DESTS[i][0] + ": " + e.getMessage()); }
     }
     if (started == 0) { toast("Não consegui iniciar a live."); liveForceH264 = false; restartCamera(); return; }
     liveStart = SystemClock.elapsedRealtime();
+    // se depois de 20 s algum destino ainda estiver "conectando", explica o que verificar
+    ui.postDelayed(() -> {
+      for (int i = 0; i < DESTS.length; i++) {
+        if (destActive[i] && destState[i] != null && destState[i].startsWith("conectando")) {
+          toast(DESTS[i][0] + " não respondeu. Confira: URL do servidor completa (rtmp:// ou rtmps://), chave sem espaços, internet ligada e a live criada/aberta na plataforma.");
+        }
+      }
+    }, 20000);
     updateLiveStatus(); updateRecButton();
     if (page == 2) buildLive();
   }
