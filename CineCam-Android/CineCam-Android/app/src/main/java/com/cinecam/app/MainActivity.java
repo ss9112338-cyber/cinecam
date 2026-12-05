@@ -369,7 +369,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
 
   @Override public void onConfigurationChanged(android.content.res.Configuration c) {
     super.onConfigurationChanged(c);
-    ui.postDelayed(() -> { applyPreviewLayout(); fixPreviewSize(); }, 150);
+    ui.postDelayed(() -> { applyLandscapeLayout(); applyPreviewLayout(); fixPreviewSize(); }, 150);
     ui.postDelayed(this::fixPreviewSize, 800);
   }
 
@@ -1267,6 +1267,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
     iAe.setBadge("A");
     iGuides = tool(tools, Views.IconView.GUIDES, () -> togglePanel("guides"));
     bottom.addView(tools, new LinearLayout.LayoutParams(-1, -2));
+    toolsBar = tools; bottomBox = bottom; recWrapView = recWrap;
     pageCamera.addView(bottom, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
 
     pageMedia = buildMediaPage();
@@ -1285,7 +1286,53 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
     });
     root.requestApplyInsets();
     applyOverlayPrefs();
+    applyLandscapeLayout();
     updateParams(); updateRecButton(); updateTop(); showPage(0);
+  }
+
+  LinearLayout toolsBar, bottomBox; View recWrapView;
+
+  /**
+   * Horizontal (celular deitado): botões numa coluna à direita, como na Blackmagic, para não tampar a imagem.
+   * Vertical: barra de botões embaixo, como antes.
+   */
+  void applyLandscapeLayout() {
+    if (navBar == null || toolsBar == null) return;
+    boolean land = getResources().getConfiguration().orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE;
+    int nav = dp(60), side = dp(64);
+    navBar.setOrientation(land ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+    navBar.setLayoutParams(land ? new FrameLayout.LayoutParams(nav, -1, Gravity.END) : new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
+    for (int i = 0; i < navBar.getChildCount(); i++) {
+      LinearLayout cell = (LinearLayout) navBar.getChildAt(i);
+      cell.setLayoutParams(land ? new LinearLayout.LayoutParams(-1, 0, 1) : new LinearLayout.LayoutParams(0, dp(52), 1));
+      cell.getChildAt(1).setVisibility(land ? View.GONE : View.VISIBLE);
+    }
+    for (View p : new View[]{pageCamera, pageMedia, pageLive, pageSettings}) {
+      if (p == null) continue;
+      FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(-1, -1);
+      if (land) lp.rightMargin = nav; else lp.bottomMargin = dp(64);
+      p.setLayoutParams(lp);
+    }
+    android.view.ViewGroup parent = (android.view.ViewGroup) toolsBar.getParent();
+    if (parent != null) parent.removeView(toolsBar);
+    toolsBar.setOrientation(land ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+    toolsBar.setPadding(land ? dp(4) : dp(6), land ? dp(4) : dp(8), land ? dp(4) : dp(6), land ? dp(4) : dp(8));
+    for (int i = 0; i < toolsBar.getChildCount(); i++) {
+      View c = toolsBar.getChildAt(i);
+      LinearLayout.LayoutParams lp;
+      if (c == recWrapView) { lp = new LinearLayout.LayoutParams(dp(land ? 54 : 66), dp(land ? 54 : 66)); lp.gravity = Gravity.CENTER; }
+      else lp = land ? new LinearLayout.LayoutParams(-1, 0, 1) : new LinearLayout.LayoutParams(0, dp(48), 1);
+      c.setLayoutParams(lp);
+    }
+    if (land) pageCamera.addView(toolsBar, new FrameLayout.LayoutParams(side, -1, Gravity.END));
+    else bottomBox.addView(toolsBar, new LinearLayout.LayoutParams(-1, -2));
+    FrameLayout.LayoutParams bl = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
+    if (land) bl.rightMargin = side;
+    bottomBox.setLayoutParams(bl);
+    FrameLayout.LayoutParams tl = new FrameLayout.LayoutParams(-1, -2, Gravity.TOP);
+    if (land) tl.rightMargin = side;
+    topBar.setLayoutParams(tl);
+    topBar.setPadding(dp(10), land ? dp(4) : dp(8), dp(10), land ? dp(8) : dp(18));
   }
 
   Views.IconView tool(LinearLayout row, int type, Runnable r) {
@@ -1470,7 +1517,14 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
     if (k.equals(openPanel)) closePanel(); else showPanel(k);
   }
 
-  void closePanel() { openPanel = null; panelHolder.removeAllViews(); panelHolder.setVisibility(View.GONE); updateParams(); }
+  void closePanel() { openPanel = null; panelHolder.removeAllViews(); panelHolder.setVisibility(View.GONE); landInfo(); updateParams(); }
+
+  /** Deitado: com um painel aberto (exposição, ISO, foco…) esconde histograma/áudio para o painel caber na tela. */
+  void landInfo() {
+    if (bottomBox == null || bottomBox.getChildCount() == 0) return;
+    boolean land = getResources().getConfiguration().orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE;
+    bottomBox.getChildAt(0).setVisibility(land && openPanel != null ? View.GONE : View.VISIBLE);
+  }
 
   interface F { double f(double x); }
   interface Set { void s(double v); }
@@ -1647,6 +1701,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
     if (content == null) { openPanel = null; return; }
     panelHolder.addView(content, new FrameLayout.LayoutParams(-1, -2));
     panelHolder.setVisibility(View.VISIBLE);
+    landInfo();
     updateParams();
   }
 
