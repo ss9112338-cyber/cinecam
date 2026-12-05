@@ -173,19 +173,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
     int want = v ? ActivityInfo.SCREEN_ORIENTATION_PORTRAIT : ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE;
     if (getRequestedOrientation() != want) setRequestedOrientation(want);
     if (stream == null) return;
-    boolean forced = false;
-    try {
-      Object gl = stream.getGlInterface();
-      for (java.lang.reflect.Method m : gl.getClass().getMethods()) {
-        if (!m.getName().equals("forceOrientation") || m.getParameterTypes().length != 1) continue;
-        Class<?> t = m.getParameterTypes()[0];
-        if (!t.isEnum()) continue;
-        for (Object e : t.getEnumConstants()) {
-          if (((Enum<?>) e).name().equals(v ? "PORTRAIT" : "LANDSCAPE")) { m.invoke(gl, e); forced = true; }
-        }
-      }
-    } catch (Throwable ignored) { }
-    try { stream.getGlInterface().setAutoHandleOrientation(!forced); } catch (Throwable ignored) { }
+    // A biblioteca acerta sozinha a rotação da imagem pelo sensor (como antes, quando o vertical funcionava certo).
+    // A tela fica travada em pé (vertical) ou deitada (horizontal), então a imagem sai sempre na orientação escolhida.
+    try { stream.getGlInterface().setAutoHandleOrientation(true); } catch (Throwable ignored) { }
     // pré-visualização sem esticar: mantém a proporção real do vídeo (faixas pretas se a tela for mais comprida)
     try {
       Object gl = stream.getGlInterface();
