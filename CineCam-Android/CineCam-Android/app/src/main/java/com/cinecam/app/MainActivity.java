@@ -111,6 +111,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
       {"TikTok", "", "TikTok LIVE Center / Transmitir pelo PC. Só contas liberadas. A chave muda a cada live."},
       {"Kwai", "", "Só se o Kwai liberar servidor e chave RTMP para sua conta."},
       {"Outro (RTMP)", "", "Qualquer plataforma com URL do servidor e chave."}};
+  static final int[] DEST_COLORS = {0xFFE62117, 0xFF1877F2, 0xFFC13584, 0xFF111111, 0xFFFF7E1B, 0xFF3A3F4B};
+  static final String[] DEST_ICONS = {"▶", "f", "◎", "♪", "K", "⇪"};
   static final int[] WB_PRESET_K = {2850, 4000, 5500, 6500, 7500};
   static final int[] WB_PRESET_MODE = {CaptureRequest.CONTROL_AWB_MODE_INCANDESCENT, CaptureRequest.CONTROL_AWB_MODE_FLUORESCENT,
       CaptureRequest.CONTROL_AWB_MODE_DAYLIGHT, CaptureRequest.CONTROL_AWB_MODE_CLOUDY_DAYLIGHT, CaptureRequest.CONTROL_AWB_MODE_SHADE};
@@ -124,6 +126,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
   CineFilterRender baseFilter, lookFilter;
   OverlayFilterRender sceneFilter;
   final LiveStudio studio = new LiveStudio(this);
+  final HdmiOut hdmi = new HdmiOut(this);
   AssistFilterRender assist;
   final Handler ui = new Handler(Looper.getMainLooper());
   boolean surfaceReady = false;
@@ -355,6 +358,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
       try { stream.getGlInterface().setFilter(lookFilter); } catch (Throwable ignored) { }
     }
     studio.attach(sceneFilter);
+    ui.postDelayed(hdmi::reattach, 800);
   }
 
   void afterCameraOpen() {
@@ -973,8 +977,18 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
     @Override public void onConnectionStarted(String url) { setState(i, "conectando…"); }
     @Override public void onConnectionSuccess() { setState(i, "no ar"); }
     @Override public void onConnectionFailed(String reason) {
+      boolean cfgErr = reason != null && (reason.contains("End of stream") || reason.contains("configure"));
+      if (cfgErr && i == 0 && !ytAlt && destKey[0] != null) {
+        ytAlt = true;
+        setState(i, "tentando servidor seguro…");
+        ui.post(() -> {
+          try { stream.stopStream(MultiType.RTMP, 0); } catch (Throwable ignored) { }
+          try { stream.startStream(MultiType.RTMP, 0, "rtmps://a.rtmps.youtube.com:443/live2/" + destKey[0]); destActive[0] = true; } catch (Throwable ignored) { }
+        });
+        return;
+      }
       boolean retry = false;
-      try { retry = stream.getStreamClient(MultiType.RTMP, i).reTry(5000L, reason, null); } catch (Throwable ignored) { }
+      if (!cfgErr) { try { retry = stream.getStreamClient(MultiType.RTMP, i).reTry(5000L, reason, null); } catch (Throwable ignored) { } }
       if (retry) setState(i, "reconectando…");
       else {
         setState(i, "falhou");
@@ -1004,8 +1018,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
     ui.postDelayed(this::connectDestinations, 1500);
   }
 
+  String[] destKey = new String[DESTS.length]; volatile boolean ytAlt = false;
+
   void connectDestinations() {
     int started = 0;
+    ytAlt = false;
     stopAudioMonitor();
     for (int i = 0; i < DESTS.length; i++) {
       if (!pb("d" + i + "on", false)) continue;
@@ -1020,6 +1037,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
       if (qi >= 0 && i != 0) { query = url.substring(qi); url = url.substring(0, qi); }
       // se a pessoa colou o link completo (servidor + chave) no campo da chave, usa direto
       String endpoint = key.startsWith("rtmp") ? key : url.replaceAll("/+$", "") + "/" + key.replaceAll("^/+", "") + query;
+      destKey[i] = key;
       try { stream.startStream(MultiType.RTMP, i, endpoint); destActive[i] = true; destState[i] = "conectando…"; started++; }
       catch (Throwable e) { toast(DESTS[i][0] + ": " + e.getMessage()); }
     }
@@ -1947,10 +1965,6 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
     liveStatusView.setBackground(round(CARD, 10)); liveStatusView.setPadding(dp(12), dp(10), dp(12), dp(10));
     liveBody.addView(liveStatusView, new LinearLayout.LayoutParams(-1, -2));
 
-    LinearLayout studioBox = vbox();
-    liveBody.addView(studioBox, new LinearLayout.LayoutParams(-1, -2));
-    studio.build(studioBox);
-
     sectionTitle(liveBody, "Qualidade da live");
     LinearLayout q = new LinearLayout(this);
     int cur = pi("livebr", 6);
@@ -1963,36 +1977,77 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
     TextView tip = text("Dica: Instagram e TikTok → vídeo vertical, 4 a 6 Mb/s. YouTube → até 12 Mb/s. A live sai em H.264.", 11, DIM);
     tip.setPadding(0, dp(6), 0, 0); liveBody.addView(tip);
 
-    sectionTitle(liveBody, "Destinos");
+    sectionTitle(liveBody, "Onde você quer transmitir?");
+    // blocos das plataformas, como no Prism Live: toque para escolher, depois é só colar a chave
+    android.widget.GridLayout grid = new android.widget.GridLayout(this); grid.setColumnCount(3);
+    int tileW = (getResources().getDisplayMetrics().widthPixels - dp(32) - dp(24)) / 3;
     for (int i = 0; i < DESTS.length; i++) {
       final int ix = i;
-      LinearLayout card = vbox(); card.setBackground(round(CARD, 12)); card.setPadding(dp(14), dp(8), dp(14), dp(12));
+      boolean on = pb("d" + i + "on", false);
+      LinearLayout tile = vbox(); tile.setGravity(Gravity.CENTER); tile.setPadding(dp(6), dp(12), dp(6), dp(12));
+      GradientDrawable tg2 = round(DEST_COLORS[i], 14);
+      if (on) tg2.setStroke(dp(3), Color.WHITE);
+      tile.setBackground(tg2);
+      tile.setAlpha(on ? 1f : 0.55f);
+      TextView ic = text(DEST_ICONS[i], 22, Color.WHITE); ic.setGravity(Gravity.CENTER); ic.setTypeface(Typeface.DEFAULT_BOLD);
+      tile.addView(ic);
+      TextView nm = text(DESTS[i][0] + (on ? "  ✓" : ""), 12, Color.WHITE); nm.setGravity(Gravity.CENTER); nm.setTypeface(Typeface.DEFAULT_BOLD);
+      tile.addView(nm);
+      if (destActive[i]) { TextView st = text(destState[i], 10, Color.WHITE); st.setGravity(Gravity.CENTER); tile.addView(st); }
+      tile.setOnClickListener(v -> { if (isLive()) { toast("Encerre a live para mudar as plataformas."); return; } put("d" + ix + "on", !pb("d" + ix + "on", false)); buildLive(); });
+      android.widget.GridLayout.LayoutParams glp = new android.widget.GridLayout.LayoutParams();
+      glp.width = tileW; glp.setMargins(dp(4), dp(4), dp(4), dp(4));
+      grid.addView(tile, glp);
+    }
+    liveBody.addView(grid);
+    for (int i = 0; i < DESTS.length; i++) {
+      if (!pb("d" + i + "on", false)) continue;
+      final int ix = i;
+      boolean needsServer = i >= 2;   // Instagram, TikTok, Kwai e Outro dão um servidor próprio a cada live
+      LinearLayout card = vbox(); card.setBackground(round(CARD, 12)); card.setPadding(dp(14), dp(10), dp(14), dp(12));
       LinearLayout.LayoutParams cl = new LinearLayout.LayoutParams(-1, -2); cl.topMargin = dp(10);
       liveBody.addView(card, cl);
-      Switch sw = new Switch(this); sw.setText(DESTS[i][0] + (destActive[i] ? "   •  " + destState[i] : ""));
-      sw.setTextColor(INK); sw.setTextSize(16); sw.setChecked(pb("d" + i + "on", false)); sw.setEnabled(!live);
-      card.addView(sw);
-      final LinearLayout fields = vbox();
-      final EditText url = field("URL do servidor (rtmp:// ou rtmps://)", ps("d" + i + "url", DESTS[i][1]), false);
-      final EditText key = field("Chave de transmissão", ps("d" + i + "key", ""), true);
-      url.setEnabled(!live); key.setEnabled(!live);
-      url.addTextChangedListener(watcher(x -> put("d" + ix + "url", x)));
+      TextView tt = text(DEST_ICONS[i] + "  " + DESTS[i][0] + (destActive[i] ? "   •  " + destState[i] : ""), 16, INK); tt.setTypeface(Typeface.DEFAULT_BOLD);
+      card.addView(tt);
+      final EditText key = field("Cole aqui a chave de transmissão", ps("d" + i + "key", ""), true);
+      key.setEnabled(!live);
       key.addTextChangedListener(watcher(x -> put("d" + ix + "key", x)));
-      fields.addView(url);
       LinearLayout kr = new LinearLayout(this); kr.setGravity(Gravity.CENTER_VERTICAL);
       kr.addView(key, new LinearLayout.LayoutParams(0, -2, 1));
+      TextView paste = chip("Colar", false);
+      paste.setOnClickListener(v -> {
+        try {
+          android.content.ClipboardManager cb = (android.content.ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+          CharSequence t = cb.getPrimaryClip() != null && cb.getPrimaryClip().getItemCount() > 0 ? cb.getPrimaryClip().getItemAt(0).coerceToText(this) : "";
+          if (t == null || t.toString().trim().isEmpty()) { toast("Copie a chave na plataforma primeiro."); return; }
+          String k = t.toString().trim();
+          if (k.startsWith("rtmp") && ix >= 2) {   // colou o link completo: separa servidor e chave
+            int cut = k.lastIndexOf('/');
+            if (cut > 8) { put("d" + ix + "url", k.substring(0, cut)); k = k.substring(cut + 1); }
+          }
+          key.setText(k.replaceAll("\\s+", ""));
+          toast("Chave colada.");
+        } catch (Throwable e) { toast("Não consegui colar."); }
+      });
+      kr.addView(paste);
       TextView eye = chip("Ver", false);
       eye.setOnClickListener(v -> {
         boolean hidden = (key.getInputType() & InputType.TYPE_MASK_VARIATION) == InputType.TYPE_TEXT_VARIATION_PASSWORD;
         key.setInputType(InputType.TYPE_CLASS_TEXT | (hidden ? InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD : InputType.TYPE_TEXT_VARIATION_PASSWORD));
         key.setSelection(key.getText().length());
       });
-      kr.addView(eye);
-      fields.addView(kr);
-      TextView help = text(DESTS[i][2], 11, DIM); help.setPadding(0, dp(4), 0, 0); fields.addView(help);
-      fields.setVisibility(sw.isChecked() ? View.VISIBLE : View.GONE);
-      sw.setOnCheckedChangeListener((v, on) -> { put("d" + ix + "on", on); fields.setVisibility(on ? View.VISIBLE : View.GONE); });
-      card.addView(fields);
+      LinearLayout.LayoutParams el = new LinearLayout.LayoutParams(-2, -2); el.leftMargin = dp(6);
+      kr.addView(eye, el);
+      card.addView(kr);
+      if (needsServer) {
+        final EditText url = field("URL do servidor (rtmp:// ou rtmps://)", ps("d" + i + "url", DESTS[i][1]), false);
+        url.setEnabled(!live);
+        url.addTextChangedListener(watcher(x -> put("d" + ix + "url", x)));
+        card.addView(url);
+      } else {
+        TextView auto = text("Servidor: automático ✓", 11, OK); auto.setPadding(0, dp(4), 0, 0); card.addView(auto);
+      }
+      TextView help = text(DESTS[i][2], 11, DIM); help.setPadding(0, dp(4), 0, 0); card.addView(help);
     }
     TextView go = text(live ? "ENCERRAR TRANSMISSÃO" : "INICIAR TRANSMISSÃO", 16, Color.WHITE);
     go.setTypeface(Typeface.DEFAULT_BOLD); go.setGravity(Gravity.CENTER);
@@ -2006,6 +2061,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
     liveBody.addView(go, gl);
     TextView note = text("As chaves ficam salvas só neste celular. Instagram e TikTok trocam a chave a cada live.", 11, DIM);
     note.setPadding(0, dp(10), 0, 0); liveBody.addView(note);
+
+    LinearLayout studioBox = vbox();
+    liveBody.addView(studioBox, new LinearLayout.LayoutParams(-1, -2));
+    studio.build(studioBox);
   }
 
   interface Str { void s(String v); }
@@ -2101,6 +2160,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
       {"c", "pc", "Cor do assistente de foco", new Integer[]{0, 1, 2, 3, 4}, new String[]{"Vermelho", "Verde", "Azul", "Branco", "Amarelo"}, 0, false},
       {"t", "falsecolor", "Cor falsa (exposição)", false, false},
       {"t", "livestatus", "Exibir status da transmissão", true, false},
+      {"t", "hdmi", "Saída HDMI limpa (só a imagem na TV/monitor/placa de captura)", true, false},
       {"Sobre", null},
       {"a", "about", "JDCamera 2.0"},
   };
@@ -2190,6 +2250,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
       case "tl": toast(pb("tl", false) ? "Time-lapse ligado: o botão REC grava em time-lapse" : "Time-lapse desligado"); break;
       case "zebra": case "zl": case "peak": case "pc": case "falsecolor": applyAssist(); break;
       case "livestatus": updateLiveStatus(); break;
+      case "hdmi": hdmi.check(); break;
       default: break;
     }
     applyOverlayPrefs();
@@ -2249,12 +2310,14 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
       if (g != null) sm.registerListener(this, g, SensorManager.SENSOR_DELAY_UI);
     } catch (Throwable ignored) { }
     if (stream != null && surfaceReady) ui.postDelayed(this::startAudioMonitor, 600);
+    hdmi.start();
   }
 
   @Override protected void onPause() {
     super.onPause();
     if (tlRunning) toggleTimelapse();
     stopAudioMonitor();
+    hdmi.stop();
     try { ((SensorManager) getSystemService(SENSOR_SERVICE)).unregisterListener(this); } catch (Throwable ignored) { }
   }
 
