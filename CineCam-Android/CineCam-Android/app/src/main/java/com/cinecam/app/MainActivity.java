@@ -157,16 +157,35 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
   void applyPreviewLayout() {
     if (surface == null || overlay == null) return;
     FrameLayout.LayoutParams lp;
-    if (vert()) {
-      lp = new FrameLayout.LayoutParams(-1, -1);
-    } else {
-      int w = pageCamera != null && pageCamera.getWidth() > 0 ? pageCamera.getWidth() : getResources().getDisplayMetrics().widthPixels;
-      lp = new FrameLayout.LayoutParams(-1, Math.round(w * 9f / 16f), Gravity.TOP);
-      lp.topMargin = topBar != null && topBar.getHeight() > 0 ? Math.max(0, topBar.getHeight() - dp(14)) : dp(110);
-    }
+    // vertical = app em pé (9:16); horizontal = app deitado (16:9), imagem em tela cheia nos dois
+    lp = new FrameLayout.LayoutParams(-1, -1);
     surface.setLayoutParams(lp);
     overlay.setLayoutParams(new FrameLayout.LayoutParams(lp));
     if (pageCamera != null) pageCamera.setBackgroundColor(Color.BLACK);
+  }
+  /**
+   * Vertical ligado: app e vídeo em pé (9:16) para Instagram/TikTok/Kwai.
+   * Vertical desligado: o app deita e o vídeo/live sai na horizontal (16:9) para o YouTube.
+   * A orientação do vídeo fica travada (não depende do sensor), então não vira sozinha.
+   */
+  void applyOrientation() {
+    boolean v = vert();
+    int want = v ? ActivityInfo.SCREEN_ORIENTATION_PORTRAIT : ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE;
+    if (getRequestedOrientation() != want) setRequestedOrientation(want);
+    if (stream == null) return;
+    boolean forced = false;
+    try {
+      Object gl = stream.getGlInterface();
+      for (java.lang.reflect.Method m : gl.getClass().getMethods()) {
+        if (!m.getName().equals("forceOrientation") || m.getParameterTypes().length != 1) continue;
+        Class<?> t = m.getParameterTypes()[0];
+        if (!t.isEnum()) continue;
+        for (Object e : t.getEnumConstants()) {
+          if (((Enum<?>) e).name().equals(v ? "PORTRAIT" : "LANDSCAPE")) { m.invoke(gl, e); forced = true; }
+        }
+      }
+    } catch (Throwable ignored) { }
+    try { stream.getGlInterface().setAutoHandleOrientation(!forced); } catch (Throwable ignored) { }
   }
   Views.OverlayView overlay;
   Views.HistogramView hist;
@@ -246,7 +265,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
     stream = new MultiStream(this, checkers, null, null, null);
     cam = (Camera2Source) stream.getVideoSource();
     try { mic = (MicrophoneSource) stream.getAudioSource(); } catch (Throwable e) { mic = null; }
-    try { stream.getGlInterface().setAutoHandleOrientation(true); } catch (Throwable ignored) { }
+    applyOrientation();
     for (int i = 0; i < DESTS.length; i++) {
       try { stream.getStreamClient(MultiType.RTMP, i).setReTries(10); } catch (Throwable ignored) { }
     }
@@ -312,6 +331,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
         });
       } catch (Throwable ignored) { }
     }
+    applyOrientation();
     if (surface != null) surface.post(this::applyPreviewLayout);
     overlay.videoAspect = vert() ? (float) s[1] / s[0] : (float) s[0] / s[1];
     overlay.invalidate();
@@ -357,6 +377,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
     } catch (Throwable e) {
       try { stream.getGlInterface().setFilter(lookFilter); } catch (Throwable ignored) { }
     }
+    applyOrientation();
     studio.attach(sceneFilter);
     ui.postDelayed(hdmi::reattach, 800);
   }
