@@ -1089,6 +1089,20 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
     if (page == 2) buildLive();
   }
 
+  /** Troca vertical/horizontal durante a live: derruba, reconfigura o vídeo e reconecta sozinho nas mesmas plataformas. */
+  void relaunchLive() {
+    toast("Mudando a orientação da live… reconectando em alguns segundos.");
+    for (int i = 0; i < DESTS.length; i++) {
+      if (destActive[i]) { try { stream.stopStream(MultiType.RTMP, i); } catch (Throwable ignored) { } destActive[i] = false; }
+      destState[i] = "";
+    }
+    try { stream.stopStream(); } catch (Throwable ignored) { }
+    liveForceH264 = true;
+    restartCamera();
+    ui.postDelayed(this::connectDestinations, 2000);
+    updateLiveStatus(); updateRecButton();
+  }
+
   void stopDest(int i) {
     if (!destActive[i]) return;
     try { stream.stopStream(MultiType.RTMP, i); } catch (Throwable ignored) { }
@@ -1159,7 +1173,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
     LinearLayout r1 = new LinearLayout(this); r1.setGravity(Gravity.CENTER_VERTICAL);
     tFormat = text("4K\n16:9", 10, Color.BLACK); tFormat.setGravity(Gravity.CENTER); tFormat.setTypeface(Typeface.DEFAULT_BOLD);
     tFormat.setBackground(round(Color.WHITE, 6)); tFormat.setPadding(dp(6), dp(2), dp(6), dp(2)); tFormat.setLineSpacing(0, 0.85f);
-    tFormat.setOnClickListener(v -> showPage(3));
+    // toque no selo "FHD 9:16 / 16:9" troca vertical ⇄ horizontal na hora (como na Blackmagic)
+    tFormat.setOnClickListener(v -> { if (stream != null && stream.isRecording()) { toast("Pare a gravação para mudar."); return; } put("vert", !vert()); onSettingChanged("vert", true); });
+    tFormat.setOnLongClickListener(v -> { showPage(3); return true; });
     r1.addView(tFormat);
     tTime = text("00:00:00:00", 28, INK); tTime.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
     tTime.setPadding(dp(10), 0, 0, 0);
@@ -2307,8 +2323,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
     }
     applyOverlayPrefs();
     if (restart) {
-      if (stream != null && (stream.isRecording() || isLive())) toast("Vale depois que parar a gravação/live.");
+      if (stream != null && stream.isRecording()) toast("Pare a gravação para mudar isso.");
+      else if (isLive() && "vert".equals(key)) relaunchLive();
+      else if (isLive()) toast("Vale depois que encerrar a live.");
       else restartCamera();
+      if ("vert".equals(key)) toast(vert() ? "Vertical 9:16 — celular em pé (Instagram, TikTok, Kwai)." : "Horizontal 16:9 — vire o celular de lado (YouTube).");
     } else applyManual();
     updateTop(); updateParams();
   }
