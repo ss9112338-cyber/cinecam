@@ -273,6 +273,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
     for (int i = 0; i < DESTS.length; i++) checkers[i] = new DestChecker(i);
     stream = new MultiStream(this, checkers, null, null, null);
     cam = (Camera2Source) stream.getVideoSource();
+    studio.resetToCamera();   // ao abrir o app, sempre começa na cena "Câmera" (capa esconde a câmera)
     try { mic = (MicrophoneSource) stream.getAudioSource(); } catch (Throwable e) { mic = null; }
     applyOrientation();
     for (int i = 0; i < DESTS.length; i++) {
@@ -361,11 +362,25 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
     }
   }
 
+  /** Depois de girar a tela o tamanho da pré-visualização muda: avisa o desenho, senão a imagem fica fora da tela (tela preta). */
+  void fixPreviewSize() {
+    if (stream == null || surface == null || surface.getWidth() <= 0) return;
+    try { stream.getGlInterface().setPreviewResolution(surface.getWidth(), surface.getHeight()); } catch (Throwable ignored) { }
+  }
+
+  @Override public void onConfigurationChanged(android.content.res.Configuration c) {
+    super.onConfigurationChanged(c);
+    ui.postDelayed(() -> { applyPreviewLayout(); fixPreviewSize(); }, 150);
+    ui.postDelayed(this::fixPreviewSize, 800);
+  }
+
   void startPreview() {
     if (stream == null || stream.isOnPreview()) return;
     try {
       stream.startPreview(surface);
       setupFilters();
+      ui.postDelayed(this::fixPreviewSize, 250);
+      ui.postDelayed(this::fixPreviewSize, 1200);
     } catch (Throwable e) {
       toast("Erro ao abrir a câmera: " + e.getMessage());
     }
@@ -1098,8 +1113,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
     }
     try { stream.stopStream(); } catch (Throwable ignored) { }
     liveForceH264 = true;
-    restartCamera();
-    ui.postDelayed(this::connectDestinations, 2000);
+    applyOrientation();
+    ui.postDelayed(this::restartCamera, 700);
+    ui.postDelayed(this::connectDestinations, 2800);
     updateLiveStatus(); updateRecButton();
   }
 
@@ -1121,6 +1137,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
 
   void finishLive() {
     try { stream.stopStream(); } catch (Throwable ignored) { }
+    studio.resetToCamera();
     liveBitrate = 0;
     if (liveForceH264) { liveForceH264 = false; if (!stream.isRecording()) restartCamera(); }
     ui.postDelayed(this::startAudioMonitor, 800);
@@ -2326,6 +2343,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
       if (stream != null && stream.isRecording()) toast("Pare a gravação para mudar isso.");
       else if (isLive() && "vert".equals(key)) relaunchLive();
       else if (isLive()) toast("Vale depois que encerrar a live.");
+      else if ("vert".equals(key)) { applyOrientation(); ui.postDelayed(this::restartCamera, 700); }   // gira a tela primeiro, depois liga a câmera
       else restartCamera();
       if ("vert".equals(key)) toast(vert() ? "Vertical 9:16 — celular em pé (Instagram, TikTok, Kwai)." : "Horizontal 16:9 — vire o celular de lado (YouTube).");
     } else applyManual();
