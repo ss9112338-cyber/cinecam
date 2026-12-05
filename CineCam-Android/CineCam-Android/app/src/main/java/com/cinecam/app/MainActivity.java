@@ -349,8 +349,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
   void afterCameraOpen() {
     readCharacteristics();
     if (zoomRange != null && zoom > 1f) { try { cam.setZoom(zoom); } catch (Throwable ignored) { } }
-    if (pb("hist", true)) startHistogram();
-    ui.postDelayed(this::applyManual, pb("hist", true) ? 900 : 0);
+    startHistogram();
+    applyManual();
+    ui.postDelayed(this::apply180, 1500);
     updateParams();
   }
 
@@ -418,7 +419,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
   /** Aplica todos os ajustes manuais e de qualidade na câmera. */
   void applyManual() {
     if (cam == null) return;
-    final Long sh = shutterNs; final Integer is = iso; final Float fo = focus; final Integer wk = wbK;
+    final Long sh = shutterNs; final Integer is = iso; final Float fo = focus; final Integer wk = wbK; final int ai = autoIso;
     final int e = ev, f = fps();
     final boolean manual = manualSensor && (sh != null || is != null);
     final long frame = 1_000_000_000L / Math.max(1, f);
@@ -426,7 +427,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
     final int nr = pi("nr", 2), edge = pi("edge", 1), stab = pi("stab", 2), flick = pi("flicker", 0);
     final boolean dist = pb("distort", true);
     Range<Integer> fixed = null;
-    for (Range<Integer> r : fpsRanges) if (r.getLower() == f && r.getUpper() == f) fixed = r;
+    for (Range<Integer> r : fpsRanges) if (r.getUpper() == f && (fixed == null || r.getLower() > fixed.getLower())) fixed = r;
     final Range<Integer> fpsRange = fixed;
     try {
       cam.setCustomRequest(bld -> {
@@ -443,6 +444,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
           if (sh != null) exp = Math.max(minExp, Math.min(maxExp, sh));
           else exp = Math.max(minExp, Math.min(maxExp, (long) (target / Math.max(1, is))));
           if (is != null) sens = Math.max(minIso, Math.min(maxIso, is));
+          else if (ai > 0 && sh != null) sens = Math.max(minIso, Math.min(maxIso, ai));
           else sens = (int) Math.max(minIso, Math.min(maxIso, Math.round(target / Math.max(1L, exp))));
           bld.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF);
           bld.set(CaptureRequest.SENSOR_EXPOSURE_TIME, exp);
@@ -512,6 +514,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
     baseFilter.setProfile(pi("profile", 0));
     baseFilter.setColorSpace(pi("cspace", 0));
     baseFilter.setBlur(pf("blur", 0f));
+    baseFilter.setBlurQuality(fps() >= 50 || res() >= 2160 ? 20 : 48);
     baseFilter.setFocusRadius(pf("blurRadius", 0.2f));
     baseFilter.setLook(0);
     baseFilter.setAmount(1f);
@@ -533,15 +536,75 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
   }
 
   // ---------- histograma ----------
+  // Histograma e medição de luz lidos do preview (PixelCopy), sem abrir um segundo fluxo na câmera:
+  // um fluxo extra em YUV derrubava a câmera para ~30 fps e o vídeo a 60 fps travava.
+  volatile boolean histRun = false; android.os.HandlerThread histThread; android.os.Handler histH; Bitmap histBmp;
+  final Runnable histTick = this::histStep;
+  int autoIso = 0;
+
   void startHistogram() {
-    try {
-      cam.addImageListener(ImageFormat.YUV_420_888, 2, new Camera2ApiManager.ImageCallback() {
-        @Override public void onImageAvailable(Image image) { computeHistogram(image); }
-      });
-    } catch (Throwable e) { /* sem histograma neste aparelho */ }
+    if (histRun) return;
+    histRun = true;
+    if (histThread == null) { histThread = new android.os.HandlerThread("jd-hist"); histThread.start(); histH = new android.os.Handler(histThread.getLooper()); }
+    ui.removeCallbacks(histTick);
+    ui.post(histTick);
   }
 
-  void stopHistogram() { try { cam.removeImageListener(); } catch (Throwable ignored) { } }
+  void stopHistogram() { histRun = false; ui.removeCallbacks(histTick); }
+
+  void histStep() {
+    if (!histRun) return;
+    try {
+      if (surface != null && surfaceReady && surface.getWidth() > 0 && surface.getHolder().getSurface().isValid()) {
+        if (histBmp == null) histBmp = Bitmap.createBitmap(72, 128, Bitmap.Config.ARGB_8888);
+        final Bitmap b = histBmp;
+        android.view.PixelCopy.request(surface, b, res -> { if (res == android.view.PixelCopy.SUCCESS) analyzeFrame(b); }, histH);
+      }
+    } catch (Throwable ignored) { }
+    ui.postDelayed(histTick, 250);
+  }
+
+  void analyzeFrame(Bitmap b) {
+    int w = b.getWidth(), h = b.getHeight();
+    int[] px = new int[w * h];
+    b.getPixels(px, 0, w, 0, 0, w, h);
+    int[][] d = new int[3][64];
+    double sum = 0, wsum = 0;
+    for (int j = 0; j < h; j++) for (int i = 0; i < w; i++) {
+      int c = px[j * w + i];
+      int R = (c >> 16) & 0xFF, G = (c >> 8) & 0xFF, B = c & 0xFF;
+      d[0][R >> 2]++; d[1][G >> 2]++; d[2][B >> 2]++;
+      double dx = (i - w / 2.0) / w, dy = (j - h / 2.0) / h;
+      double wt = 1.0 - Math.min(0.8, (dx * dx + dy * dy) * 2.5);   // mede com peso no centro
+      sum += (0.2126 * R + 0.7152 * G + 0.0722 * B) / 255.0 * wt; wsum += wt;
+    }
+    if (pb("hist", true)) hist.setData(d);
+    final double mean = sum / Math.max(1e-6, wsum);
+    ui.post(() -> autoIsoStep(mean));
+  }
+
+  /** Prioridade de obturador: obturador fixo (ex. 1/120 a 60 fps) e o ISO se ajusta sozinho à luz, como na Blackmagic. */
+  void autoIsoStep(double mean) {
+    if (!manualSensor || shutterNs == null || iso != null || aeLock || isoRange == null) return;
+    if (pb("falsecolor", false) || pb("zebra", false)) return;
+    double target = 0.42 * Math.pow(2, ev * (evStep != null ? evStep.doubleValue() : 1.0 / 3) * 0.5);
+    double ratio = target / Math.max(0.02, mean);
+    if (Math.abs(Math.log(ratio) / Math.log(2)) < 0.22) return;
+    double step = Math.max(0.6, Math.min(1.7, Math.pow(ratio, 0.6)));
+    int base = autoIso > 0 ? autoIso : (lastIso != null ? lastIso : 400);
+    int next = (int) Math.max(isoRange.getLower(), Math.min(isoRange.getUpper(), Math.round(base * step)));
+    if (Math.abs(next - base) < Math.max(4, base / 12)) return;
+    autoIso = next;
+    applyManual();
+  }
+
+  /** Obturador em 180° (1/2×fps): movimento natural, sem o efeito "travado" de obturador muito rápido a 60 fps. */
+  void apply180() {
+    if (!manualSensor || !pb("sh180", true) || shutterNs != null || iso != null) return;
+    shutterNs = 1_000_000_000L / (2L * fps());
+    autoIso = 0;
+    applyManual(); updateParams();
+  }
 
   void computeHistogram(Image img) {
     long now = SystemClock.uptimeMillis();
@@ -1138,7 +1201,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
   void switchCamera(String id) {
     if (cam == null) return;
     try { if (id == null) cam.switchCamera(); else cam.openCameraId(id); } catch (Throwable e) { toast("Não deu para trocar de câmera."); }
-    shutterNs = null; iso = null; focus = null; zoom = 1f; torch = false; iTorch.setActive(false);
+    shutterNs = null; iso = null; autoIso = 0; focus = null; zoom = 1f; torch = false; iTorch.setActive(false);
     ui.postDelayed(this::afterCameraOpen, 900);
   }
 
@@ -1939,6 +2002,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
       {"c", "edge", "Nitidez", new Integer[]{0, 1, 2}, new String[]{"Natural (sem exagero)", "Média", "Alta"}, 1, false},
       {"c", "stab", "Estabilização", new Integer[]{0, 1, 2}, new String[]{"Desligada", "Óptica (OIS)", "Óptica + digital (máxima)"}, 2, false},
       {"t", "distort", "Correção de distorção da lente", true, false},
+      {"t", "sh180", "Obturador fixo em 180° (1/120 a 60 fps) com ISO automático", true, false},
       {"c", "shmode", "Medida do obturador", new String[]{"speed", "angle"}, new String[]{"Velocidade (1/50)", "Ângulo (180°)"}, "speed", false},
       {"c", "flicker", "Anti-cintilação (luzes piscando)", new Integer[]{0, 1, 2, 3}, new String[]{"Automático", "50 Hz", "60 Hz (Brasil)", "Desligado"}, 0, false},
       {"LUT e look", null},
@@ -2042,7 +2106,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
   void onSettingChanged(String key, boolean restart) {
     switch (key) {
       case "lutrec": if (lookFilter != null) { try { lookFilter.setRenderMode(pb("lutrec", true) ? RenderMode.ALL : RenderMode.PREVIEW); } catch (Throwable ignored) { } } break;
-      case "hist": if (pb("hist", true)) startHistogram(); else stopHistogram(); break;
+      case "hist": if (!pb("hist", true)) hist.setData(new int[3][64]); break;
+      case "sh180": if (pb("sh180", true)) apply180(); else { shutterNs = null; autoIso = 0; } break;
       case "audio": if (mic != null) { try { if (pb("audio", true)) mic.unMute(); else mic.mute(); } catch (Throwable ignored) { } }
         stopAudioMonitor(); startAudioMonitor(); break;
       case "stereo": case "sr": stopAudioMonitor(); ui.postDelayed(this::startAudioMonitor, 1500); break;
@@ -2056,7 +2121,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
     if (restart) {
       if (stream != null && (stream.isRecording() || isLive())) toast("Vale depois que parar a gravação/live.");
       else restartCamera();
-    } else ui.postDelayed(this::applyManual, "hist".equals(key) ? 900 : 0);
+    } else applyManual();
     updateTop(); updateParams();
   }
 
