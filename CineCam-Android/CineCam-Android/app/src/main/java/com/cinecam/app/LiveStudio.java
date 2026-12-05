@@ -57,6 +57,11 @@ public class LiveStudio {
   LinearLayout bar;               // barra de cenas na tela da câmera
   LinearLayout section;           // seção no painel "Ao vivo"
   ImageView previewView;
+  // edição com o dedo na prévia: arrastar move, pinça aumenta/diminui
+  final java.util.ArrayList<RectF> rects = new java.util.ArrayList<>();
+  int sel = -1;                   // camada selecionada (-2 = capa)
+  float downX, downY, startFx, startFy, startDist, startSize;
+  long lastApply = 0;
 
   LiveStudio(MainActivity a) { this.a = a; }
 
@@ -152,9 +157,10 @@ public class LiveStudio {
       c.drawColor(s.optInt("bg", 0xFF0B0F17));
       Bitmap bg = image(s.optString("bgImg", ""), Math.max(W, H));
       if (bg != null) {   // capa preenchendo a tela (corta as sobras)
-        float k = Math.max((float) W / bg.getWidth(), (float) H / bg.getHeight());
+        float k = Math.max((float) W / bg.getWidth(), (float) H / bg.getHeight()) * (float) s.optDouble("bgZ", 1);
         int dw = Math.round(bg.getWidth() * k), dh = Math.round(bg.getHeight() * k);
-        c.drawBitmap(bg, null, new Rect((W - dw) / 2, (H - dh) / 2, (W + dw) / 2, (H + dh) / 2), p);
+        int cx = Math.round(W / 2f + (float) s.optDouble("bgX", 0) * W), cy = Math.round(H / 2f + (float) s.optDouble("bgY", 0) * H);
+        c.drawBitmap(bg, null, new Rect(cx - dw / 2, cy - dh / 2, cx + dw / 2, cy + dh / 2), p);
       }
     } else if (forPreview) {
       p.setShader(new LinearGradient(0, 0, W, H, 0xFF2A3446, 0xFF121722, Shader.TileMode.CLAMP));
@@ -163,23 +169,36 @@ public class LiveStudio {
       c.drawText("CÂMERA", W / 2f, H / 2f, p); p.setTextAlign(Paint.Align.LEFT);
     }
     JSONArray ls = s.optJSONArray("layers");
+    if (forPreview) rects.clear();
     if (ls == null) return out;
     float m = Math.min(W, H) * 0.045f;
     for (int i = 0; i < ls.length(); i++) {
       JSONObject l = ls.optJSONObject(i);
-      if (l == null || !l.optBoolean("on", true)) continue;
-      int pos = l.optInt("pos", 4);
-      if ("img".equals(l.optString("t"))) {
-        Bitmap b = image(l.optString("path"), Math.max(W, H));
-        if (b == null) continue;
-        float ew = W * l.optInt("scale", 25) / 100f, eh = ew * b.getHeight() / b.getWidth();
-        if (eh > H) { eh = H; ew = eh * b.getWidth() / b.getHeight(); }
-        float[] xy = place(pos, ew, eh, W, H, m);
-        p.setAlpha(Math.round(255 * l.optInt("alpha", 100) / 100f));
-        c.drawBitmap(b, null, new RectF(xy[0], xy[1], xy[0] + ew, xy[1] + eh), p);
-        p.setAlpha(255);
-      } else {
-        drawText(c, p, l, W, H, m);
+      RectF r = null;
+      if (l != null && l.optBoolean("on", true)) {
+        int pos = l.optInt("pos", 4);
+        if ("img".equals(l.optString("t"))) {
+          Bitmap b = image(l.optString("path"), Math.max(W, H));
+          if (b != null) {
+            float ew = W * (float) l.optDouble("scale", 25) / 100f, eh = ew * b.getHeight() / b.getWidth();
+            if (eh > H) { eh = H; ew = eh * b.getWidth() / b.getHeight(); }
+            float[] xy = l.has("fx") ? new float[]{(float) l.optDouble("fx") * W - ew / 2f, (float) l.optDouble("fy") * H - eh / 2f} : place(pos, ew, eh, W, H, m);
+            p.setAlpha(Math.round(255 * l.optInt("alpha", 100) / 100f));
+            r = new RectF(xy[0], xy[1], xy[0] + ew, xy[1] + eh);
+            c.drawBitmap(b, null, r, p);
+            p.setAlpha(255);
+          }
+        } else {
+          r = drawText(c, p, l, W, H, m);
+        }
+      }
+      if (forPreview) {
+        rects.add(r);
+        if (r != null && i == sel) {   // contorno da camada selecionada
+          Paint sp = new Paint(Paint.ANTI_ALIAS_FLAG); sp.setStyle(Paint.Style.STROKE); sp.setStrokeWidth(Math.max(2f, W / 300f));
+          sp.setColor(Views.BLUE); sp.setPathEffect(new android.graphics.DashPathEffect(new float[]{W / 60f, W / 90f}, 0));
+          c.drawRect(r, sp);
+        }
       }
     }
     return out;
@@ -192,9 +211,9 @@ public class LiveStudio {
     return new float[]{x, y};
   }
 
-  void drawText(Canvas c, Paint p, JSONObject l, int W, int H, float m) {
+  RectF drawText(Canvas c, Paint p, JSONObject l, int W, int H, float m) {
     String txt = l.optString("txt", "");
-    if (txt.trim().isEmpty()) return;
+    if (txt.trim().isEmpty()) return null;
     int pos = l.optInt("pos", 4);
     float size = H * (float) l.optDouble("size", 5) / 100f;
     if (W < H) size = W * (float) l.optDouble("size", 5) / 56f;   // vertical: proporcional à largura
@@ -206,18 +225,20 @@ public class LiveStudio {
     int box = l.optInt("box", 0);
     if (pos == 9) {   // faixa inferior (lower third)
       float bh = lh * lines.length + pad * 2, top = H - bh - m * 2.2f;
+      float bw = Math.min(W - 2 * m, lw + pad * 3.2f), left = m;
+      if (l.has("fx")) { left = (float) l.optDouble("fx") * W - bw / 2f; top = (float) l.optDouble("fy") * H - bh / 2f; }
       Paint bp = new Paint(Paint.ANTI_ALIAS_FLAG);
       bp.setColor(box == 0 ? 0xC0000000 : box);
-      float right = Math.min(W - m, m + lw + pad * 3.2f);
-      c.drawRoundRect(new RectF(m, top, right, top + bh), size * 0.25f, size * 0.25f, bp);
+      RectF r = new RectF(left, top, left + bw, top + bh);
+      c.drawRoundRect(r, size * 0.25f, size * 0.25f, bp);
       bp.setColor(Views.ACC);
-      c.drawRect(m, top, m + size * 0.22f, top + bh, bp);
+      c.drawRect(left, top, left + size * 0.22f, top + bh, bp);
       float y = top + pad - fm.ascent;
-      for (String s : lines) { c.drawText(s, m + pad * 1.6f, y, p); y += lh; }
-      return;
+      for (String s : lines) { c.drawText(s, left + pad * 1.6f, y, p); y += lh; }
+      return r;
     }
     float ew = lw + (box != 0 ? pad * 2 : 0), eh = lh * lines.length + (box != 0 ? pad * 1.4f : 0);
-    float[] xy = place(pos, ew, eh, W, H, m);
+    float[] xy = l.has("fx") ? new float[]{(float) l.optDouble("fx") * W - ew / 2f, (float) l.optDouble("fy") * H - eh / 2f} : place(pos, ew, eh, W, H, m);
     if (box != 0) {
       Paint bp = new Paint(Paint.ANTI_ALIAS_FLAG); bp.setColor(box);
       c.drawRoundRect(new RectF(xy[0], xy[1], xy[0] + ew, xy[1] + eh), size * 0.3f, size * 0.3f, bp);
@@ -232,10 +253,12 @@ public class LiveStudio {
       c.drawText(s, x, y, p); y += lh;
     }
     p.clearShadowLayer();
+    return new RectF(xy[0], xy[1], xy[0] + ew, xy[1] + eh);
   }
 
   // ------------------------------------------------------------------ troca de cena
   void setActive(int i) {
+    sel = -1;
     try { data().put("active", i); } catch (Throwable ignored) { }
     save(); apply();
     if (section != null) build(section);
@@ -291,6 +314,9 @@ public class LiveStudio {
     int sw = a.getResources().getDisplayMetrics().widthPixels - a.dp(32);
     int ph = fs[1] > fs[0] ? Math.round(sw * 0.55f * fs[1] / fs[0]) : Math.round(sw * (float) fs[1] / fs[0]);
     p.addView(previewView, new LinearLayout.LayoutParams(-1, ph));
+    previewView.setOnTouchListener(this::onPreviewTouch);
+    TextView how = a.text("Na prévia: toque num texto/imagem e arraste para mudar de lugar · use dois dedos para aumentar ou diminuir" + (scene().optBoolean("cam", true) ? "" : " · sem nada selecionado, arraste/pinça ajusta a capa"), 10, MainActivity.DIM);
+    how.setPadding(a.dp(2), a.dp(4), 0, 0); p.addView(how);
 
     // cenas
     LinearLayout row = new LinearLayout(a); row.setPadding(0, a.dp(10), 0, a.dp(4));
@@ -383,6 +409,103 @@ public class LiveStudio {
     box.addView(addr);
   }
 
+  // ------------------------------------------------------------------ mover / redimensionar com o dedo
+  float[] toFrame(float x, float y) {
+    int[] fs = frameSize();
+    float vw = previewView.getWidth(), vh = previewView.getHeight();
+    float k = Math.min(vw / fs[0], vh / fs[1]);
+    float dx = (vw - fs[0] * k) / 2f, dy = (vh - fs[1] * k) / 2f;
+    return new float[]{(x - dx) / k, (y - dy) / k, fs[0], fs[1], k};
+  }
+
+  boolean onPreviewTouch(View v, android.view.MotionEvent e) {
+    v.getParent().requestDisallowInterceptTouchEvent(true);
+    try {
+      JSONObject s = scene();
+      JSONArray ls = layers();
+      float[] f = toFrame(e.getX(), e.getY());
+      float W = f[2], H = f[3];
+      switch (e.getActionMasked()) {
+        case android.view.MotionEvent.ACTION_DOWN: {
+          sel = -1;
+          for (int i = Math.min(rects.size(), ls.length()) - 1; i >= 0; i--) {
+            RectF r = rects.get(i);
+            if (r != null) { RectF hit = new RectF(r); hit.inset(-W * 0.02f, -H * 0.02f); if (hit.contains(f[0], f[1])) { sel = i; break; } }
+          }
+          if (sel == -1 && !s.optBoolean("cam", true) && !s.optString("bgImg", "").isEmpty()) sel = -2;
+          downX = e.getX(); downY = e.getY();
+          if (sel >= 0) {
+            RectF r = rects.get(sel);
+            startFx = r.centerX() / W; startFy = r.centerY() / H;
+          } else if (sel == -2) {
+            startFx = (float) s.optDouble("bgX", 0); startFy = (float) s.optDouble("bgY", 0);
+          }
+          refreshPreview();
+          return true;
+        }
+        case android.view.MotionEvent.ACTION_POINTER_DOWN: {
+          if (e.getPointerCount() >= 2) {
+            startDist = dist(e);
+            if (sel >= 0) {
+              JSONObject l = ls.optJSONObject(sel);
+              startSize = "img".equals(l.optString("t")) ? (float) l.optDouble("scale", 25) : (float) l.optDouble("size", 5);
+            } else if (sel == -2) startSize = (float) s.optDouble("bgZ", 1);
+          }
+          return true;
+        }
+        case android.view.MotionEvent.ACTION_MOVE: {
+          if (sel == -1) return true;
+          if (e.getPointerCount() >= 2 && startDist > 10) {
+            float k = dist(e) / startDist;
+            if (sel >= 0) {
+              JSONObject l = ls.optJSONObject(sel);
+              if ("img".equals(l.optString("t"))) l.put("scale", Math.max(3, Math.min(100, startSize * k)));
+              else l.put("size", Math.max(1, Math.min(20, startSize * k)));
+            } else s.put("bgZ", Math.max(1, Math.min(5, startSize * k)));
+          } else if (e.getPointerCount() == 1) {
+            float ddx = (e.getX() - downX) / f[4] / W, ddy = (e.getY() - downY) / f[4] / H;
+            if (sel >= 0) {
+              JSONObject l = ls.optJSONObject(sel);
+              l.put("fx", Math.max(0, Math.min(1, startFx + ddx)));
+              l.put("fy", Math.max(0, Math.min(1, startFy + ddy)));
+            } else {
+              s.put("bgX", Math.max(-1, Math.min(1, startFx + ddx)));
+              s.put("bgY", Math.max(-1, Math.min(1, startFy + ddy)));
+            }
+          }
+          long now = android.os.SystemClock.uptimeMillis();
+          if (now - lastApply > 45) { lastApply = now; apply(); }
+          return true;
+        }
+        case android.view.MotionEvent.ACTION_POINTER_UP: {
+          // ao tirar um dedo, recomeça o arraste de onde está
+          int keep = e.getActionIndex() == 0 ? 1 : 0;
+          downX = e.getX(keep); downY = e.getY(keep);
+          if (sel >= 0 && sel < rects.size() && rects.get(sel) != null) { startFx = rects.get(sel).centerX() / W; startFy = rects.get(sel).centerY() / H; }
+          else if (sel == -2) { startFx = (float) s.optDouble("bgX", 0); startFy = (float) s.optDouble("bgY", 0); }
+          startDist = 0;
+          return true;
+        }
+        case android.view.MotionEvent.ACTION_UP:
+        case android.view.MotionEvent.ACTION_CANCEL: {
+          startDist = 0;
+          save(); apply();
+          return true;
+        }
+      }
+    } catch (Throwable ignored) { }
+    return true;
+  }
+
+  static float dist(android.view.MotionEvent e) {
+    float dx = e.getX(0) - e.getX(1), dy = e.getY(0) - e.getY(1);
+    return (float) Math.sqrt(dx * dx + dy * dy);
+  }
+
+  void refreshPreview() {
+    try { int[] fs = frameSize(); if (previewView != null) previewView.setImageBitmap(compose(scene(), fs[0], fs[1], true)); } catch (Throwable ignored) { }
+  }
+
   TextView mini(String s, Runnable r) {
     TextView t = a.text(s, 16, MainActivity.INK); t.setGravity(Gravity.CENTER);
     t.setPadding(a.dp(10), a.dp(4), a.dp(10), a.dp(4));
@@ -461,7 +584,7 @@ public class LiveStudio {
       HorizontalScrollView bh = new HorizontalScrollView(a); bh.addView(br); v.addView(bh);
     } else {
       v.addView(label("Tamanho (% da largura)"));
-      v.addView(seek(5, 100, l.optInt("scale", 25), x -> { try { l.put("scale", x); } catch (Throwable ignored) { } live.run(); }));
+      v.addView(seek(3, 100, (int) Math.round(l.optDouble("scale", 25)), x -> { try { l.put("scale", x); } catch (Throwable ignored) { } live.run(); }));
       v.addView(label("Transparência"));
       v.addView(seek(10, 100, l.optInt("alpha", 100), x -> { try { l.put("alpha", x); } catch (Throwable ignored) { } live.run(); }));
       TextView swap = a.chip("Trocar imagem", false);
@@ -474,7 +597,7 @@ public class LiveStudio {
     for (int i = 0; i < n; i++) {
       final int pos = i;
       TextView c = a.chip(i == 9 ? "Faixa" : POS_NAMES[i], l.optInt("pos", 4) == i);
-      c.setOnClickListener(x -> { try { l.put("pos", pos); } catch (Throwable ignored) { } live.run(); });
+      c.setOnClickListener(x -> { try { l.put("pos", pos); l.remove("fx"); l.remove("fy"); } catch (Throwable ignored) { } live.run(); });
       GridLayout.LayoutParams lp = new GridLayout.LayoutParams(); lp.setMargins(a.dp(3), a.dp(3), a.dp(3), a.dp(3)); lp.width = a.dp(i == 9 ? 70 : 52);
       g.addView(c, lp);
     }
