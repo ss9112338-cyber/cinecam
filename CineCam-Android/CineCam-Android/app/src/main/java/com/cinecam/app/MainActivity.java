@@ -70,6 +70,7 @@ import com.pedro.encoder.input.audio.CustomAudioEffect;
 import com.pedro.encoder.input.gl.render.RenderMode;
 import com.pedro.encoder.input.gl.render.filters.AssistFilterRender;
 import com.pedro.encoder.input.gl.render.filters.CineFilterRender;
+import com.pedro.encoder.input.gl.render.filters.OverlayFilterRender;
 import com.pedro.encoder.input.sources.audio.MicrophoneSource;
 import com.pedro.encoder.input.sources.video.Camera2Source;
 import com.pedro.encoder.input.video.Camera2ApiManager;
@@ -121,6 +122,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
   Camera2Source cam;
   MicrophoneSource mic;
   CineFilterRender baseFilter, lookFilter;
+  OverlayFilterRender sceneFilter;
+  final LiveStudio studio = new LiveStudio(this);
   AssistFilterRender assist;
   final Handler ui = new Handler(Looper.getMainLooper());
   boolean surfaceReady = false;
@@ -338,6 +341,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
     baseFilter = new CineFilterRender();
     lookFilter = new CineFilterRender();
     assist = new AssistFilterRender();
+    sceneFilter = new OverlayFilterRender();
     try { lookFilter.setRenderMode(pb("lutrec", true) ? RenderMode.ALL : RenderMode.PREVIEW); } catch (Throwable ignored) { }
     try { assist.setRenderMode(RenderMode.PREVIEW); } catch (Throwable ignored) { }
     applyBase(); applyLook(false); applyAssist();
@@ -345,10 +349,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
       stream.getGlInterface().clearFilters();
       stream.getGlInterface().addFilter(baseFilter);
       stream.getGlInterface().addFilter(lookFilter);
+      stream.getGlInterface().addFilter(sceneFilter);
       stream.getGlInterface().addFilter(assist);
     } catch (Throwable e) {
       try { stream.getGlInterface().setFilter(lookFilter); } catch (Throwable ignored) { }
     }
+    studio.attach(sceneFilter);
   }
 
   void afterCameraOpen() {
@@ -777,6 +783,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
   @Override
   protected void onActivityResult(int req, int result, Intent data) {
     super.onActivityResult(req, result, data);
+    if (req == LiveStudio.REQ_IMG) {
+      if (result == RESULT_OK && data != null && data.getData() != null) studio.onImagePicked(data.getData());
+      return;
+    }
     if (req != REQ_LUT || result != RESULT_OK || data == null) return;
     ArrayList<Uri> uris = new ArrayList<>();
     if (data.getClipData() != null) for (int i = 0; i < data.getClipData().getItemCount(); i++) uris.add(data.getClipData().getItemAt(i).getUri());
@@ -1076,6 +1086,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
     pageCamera.addView(surface, new FrameLayout.LayoutParams(-1, -1));
     overlay = new Views.OverlayView(this);
     pageCamera.addView(overlay, new FrameLayout.LayoutParams(-1, -1));
+    FrameLayout.LayoutParams sbl = new FrameLayout.LayoutParams(-1, -2, Gravity.TOP); sbl.topMargin = dp(126);
+    pageCamera.addView(studio.buildBar(), sbl);
     surface.setOnTouchListener(this::onPreviewTouch);
 
     LinearLayout top = vbox();
@@ -1324,6 +1336,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
   }
 
   void updateLiveStatus() {
+    studio.refreshBar();
     StringBuilder s = new StringBuilder();
     for (int i = 0; i < DESTS.length; i++) if (destActive[i]) {
       if (s.length() > 0) s.append("  ·  ");
@@ -1918,12 +1931,16 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
   void buildLive() {
     liveBody.removeAllViews();
     boolean live = isLive();
-    TextView h = text("Transmissão ao vivo", 26, INK); h.setTypeface(Typeface.DEFAULT_BOLD); liveBody.addView(h);
+    TextView h = text("Estúdio ao vivo", 26, INK); h.setTypeface(Typeface.DEFAULT_BOLD); liveBody.addView(h);
     TextView s = text("Direto do celular para várias redes ao mesmo tempo. Cada rede extra usa mais internet.", 12, DIM);
     s.setPadding(0, dp(4), 0, dp(10)); liveBody.addView(s);
     liveStatusView = text(live ? tStatus.getText().toString() : "Fora do ar", 14, live ? OK : DIM);
     liveStatusView.setBackground(round(CARD, 10)); liveStatusView.setPadding(dp(12), dp(10), dp(12), dp(10));
     liveBody.addView(liveStatusView, new LinearLayout.LayoutParams(-1, -2));
+
+    LinearLayout studioBox = vbox();
+    liveBody.addView(studioBox, new LinearLayout.LayoutParams(-1, -2));
+    studio.build(studioBox);
 
     sectionTitle(liveBody, "Qualidade da live");
     LinearLayout q = new LinearLayout(this);
