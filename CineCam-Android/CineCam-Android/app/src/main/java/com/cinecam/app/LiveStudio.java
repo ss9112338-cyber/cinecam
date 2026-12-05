@@ -264,6 +264,9 @@ public class LiveStudio {
     if (section != null) build(section);
   }
 
+  /** Volta para a primeira cena ("Câmera"): usada ao abrir o app e ao encerrar a live. */
+  void resetToCamera() { if (active() != 0) setActive(0); }
+
   /** Barra de cenas por cima da câmera (aparece durante a live ou quando uma cena diferente de "Câmera" está no ar). */
   View buildBar() {
     HorizontalScrollView hs = new HorizontalScrollView(a);
