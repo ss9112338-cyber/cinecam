@@ -181,7 +181,7 @@ public final class Views {
   /** Ícones vetoriais simples desenhados no Canvas. */
   public static class IconView extends View {
     public static final int FOCUS = 1, LUT = 2, LENS = 3, EV = 4, AE = 5, GUIDES = 6, CAMERA = 7, MEDIA = 8, LIVE = 9, GEAR = 10,
-        FLIP = 11, TORCH = 12, LOCK = 13, IMPORT = 14, SUN = 15, CLOUD = 16, SHADE = 17, BULB = 18, FLUO = 19, MIC = 20;
+        FLIP = 11, TORCH = 12, LOCK = 13, IMPORT = 14, SUN = 15, CLOUD = 16, SHADE = 17, BULB = 18, FLUO = 19, MIC = 20, FACE = 21;
     final int type;
     final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG), f = new Paint(Paint.ANTI_ALIAS_FLAG);
     int color = INK;
@@ -337,6 +337,17 @@ public final class Views {
           c.drawRoundRect(new RectF(cx - r * 0.3f, cy - r, cx + r * 0.3f, cy + r * 0.25f), r * 0.3f, r * 0.3f, p);
           c.drawArc(new RectF(cx - r * 0.6f, cy - r * 0.4f, cx + r * 0.6f, cy + r * 0.6f), 0, 180, false, p);
           c.drawLine(cx, cy + r * 0.6f, cx, cy + r, p);
+          break;
+        }
+        case FACE: {
+          // cantos de enquadramento + rosto
+          float a = r, k = r * 0.34f;
+          c.drawLine(cx - a, cy - a + k, cx - a, cy - a, p); c.drawLine(cx - a, cy - a, cx - a + k, cy - a, p);
+          c.drawLine(cx + a - k, cy - a, cx + a, cy - a, p); c.drawLine(cx + a, cy - a, cx + a, cy - a + k, p);
+          c.drawLine(cx - a, cy + a - k, cx - a, cy + a, p); c.drawLine(cx - a, cy + a, cx - a + k, cy + a, p);
+          c.drawLine(cx + a - k, cy + a, cx + a, cy + a, p); c.drawLine(cx + a, cy + a, cx + a, cy + a - k, p);
+          c.drawCircle(cx, cy - r * 0.18f, r * 0.30f, p);
+          c.drawArc(new RectF(cx - r * 0.52f, cy + r * 0.22f, cx + r * 0.52f, cy + r * 0.95f), 180, 180, false, p);
           break;
         }
         default: break;
