@@ -296,7 +296,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
     if (mic != null) {
       try {
         mic.setAudioEffect(new CustomAudioEffect() {
-          @Override public byte[] process(byte[] pcm) { measureAudio(pcm); return pcm; }
+          @Override public byte[] process(byte[] pcm) { pcm = studio.mixAudio(pcm); measureAudio(pcm); return pcm; }
         });
       } catch (Throwable ignored) { }
     }
@@ -341,7 +341,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
     if (mic != null) {
       try {
         mic.setAudioEffect(new CustomAudioEffect() {
-          @Override public byte[] process(byte[] pcm) { measureAudio(pcm); return pcm; }
+          @Override public byte[] process(byte[] pcm) { pcm = studio.mixAudio(pcm); measureAudio(pcm); return pcm; }
         });
       } catch (Throwable ignored) { }
     }

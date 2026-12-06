@@ -104,6 +104,11 @@ public class LiveStudio {
   // webcam USB
   String phoneCamId = null;
 
+  // som: microfone da cena e som do vídeo direto na live
+  VideoAudio vaudio;
+  volatile boolean micOn = true, vidToLive = false, vidLoop = true;
+  short[] mixBuf = new short[0];
+
   LiveStudio(MainActivity a) { this.a = a; }
 
   // ------------------------------------------------------------------ dados
@@ -192,6 +197,7 @@ public class LiveStudio {
     try {
       JSONObject s = scene();
       boolean cam = hasCam(s);
+      micOn = s.optBoolean("mic", true);
       int[] fs = frameSize();
       int W = fs[0], H = fs[1];
       HashSet<Integer> animated = new HashSet<>();
@@ -529,13 +535,21 @@ public class LiveStudio {
     if (v == null) { stopVideo(); if (filter != null) filter.setVideo(false, 0, 0, 1, 1); return; }
     String uri = v.optString("uri");
     if (!uri.equals(playerUri)) startVideo(uri);
+    String snd = soundMode(v);
+    vidLoop = v.optBoolean("loop", true);
+    float vv = v.optInt("vol", 80) / 100f;
     if (player != null) {
       try {
-        player.setLooping(v.optBoolean("loop", true));
-        float vol = v.optBoolean("sound", false) ? v.optInt("vol", 80) / 100f : 0f;
+        player.setLooping(false);   // a repetição é feita à mão para o som da live recomeçar junto
+        float vol = "speaker".equals(snd) ? vv : 0f;
         player.setVolume(vol, vol);
       } catch (Throwable ignored) { }
     }
+    vidToLive = "live".equals(snd);
+    VideoAudio va = vaudio;
+    if (va != null) va.volume = vv;
+    if (!vidToLive && va != null) { va.stop(); vaudio = null; }
+    else if (vidToLive && va == null && playerReady) startVideoAudio(vv);
     float[] r = videoRect(v, W, H);
     if (filter != null) filter.setVideo(playerReady, r[0], r[1], r[2], r[3]);
   }
@@ -557,7 +571,11 @@ public class LiveStudio {
         if (player == x) { a.toast("Não consegui tocar esse vídeo (formato não aceito pelo celular)."); stopVideo(); if (filter != null) filter.setVideo(false, 0, 0, 1, 1); }
         return true;
       });
-      mp.setOnCompletionListener(x -> { /* sem repetir: fica no último quadro */ });
+      mp.setOnCompletionListener(x -> {
+        if (player != x || !vidLoop) return;   // sem repetir: fica no último quadro
+        try { x.seekTo(0); x.start(); } catch (Throwable ignored) { }
+        if (vidToLive) startVideoAudio(vaudio != null ? vaudio.volume : 1f);
+      });
       bindPlayerSurface(0);
       mp.prepareAsync();
     } catch (Throwable e) {
@@ -575,7 +593,48 @@ public class LiveStudio {
     try { player.setSurface(s); playerSurface = s; } catch (Throwable ignored) { }
   }
 
+  /** Som do vídeo: "live" (direto na transmissão), "speaker" (alto-falante) ou "off". */
+  static String soundMode(JSONObject l) {
+    String s = l.optString("snd", "");
+    if (s.isEmpty()) s = l.optBoolean("sound", false) ? "speaker" : "off";
+    return s;
+  }
+
+  /** (Re)começa o som do vídeo para a live, junto com a imagem. */
+  void startVideoAudio(float vol) {
+    VideoAudio old = vaudio;
+    vaudio = null;
+    if (old != null) old.stop();
+    if (playerUri == null || !vidToLive) return;
+    try {
+      VideoAudio va = new VideoAudio(a, Uri.parse(playerUri), a.pi("sr", 48000), a.pb("stereo", true) ? 2 : 1);
+      va.volume = vol;
+      va.start();
+      vaudio = va;
+    } catch (Throwable ignored) { }
+  }
+
+  /** Chamado pelo áudio da live/gravação: desliga o microfone da cena e/ou mistura o som do vídeo. */
+  byte[] mixAudio(byte[] pcm) {
+    boolean mic = micOn;
+    VideoAudio va = vidToLive ? vaudio : null;
+    if (mic && va == null) return pcm;
+    int n = pcm.length / 2;
+    if (mixBuf.length < n) mixBuf = new short[n];
+    if (va != null) va.read(mixBuf, n);
+    for (int i = 0; i < n; i++) {
+      int m = mic ? (short) ((pcm[2 * i] & 0xFF) | (pcm[2 * i + 1] << 8)) : 0;
+      int v = va != null ? mixBuf[i] : 0;
+      int s = Math.max(-32768, Math.min(32767, m + v));
+      pcm[2 * i] = (byte) s; pcm[2 * i + 1] = (byte) (s >> 8);
+    }
+    return pcm;
+  }
+
   void stopVideo() {
+    VideoAudio va = vaudio;
+    vaudio = null; vidToLive = false;
+    if (va != null) va.stop();
     MediaPlayer mp = player;
     player = null; playerUri = null; playerReady = false; playerSurface = null;
     if (mp != null) { try { mp.stop(); } catch (Throwable ignored) { } try { mp.release(); } catch (Throwable ignored) { } }
@@ -665,7 +724,7 @@ public class LiveStudio {
     JSONArray sc = scenes();
     for (int i = 0; i < sc.length(); i++) {
       final int ix = i;
-      TextView t = a.chip(sc.optJSONObject(i).optString("name"), i == active());
+      TextView t = a.chip((sc.optJSONObject(i).optBoolean("mic", true) ? "" : "🔇 ") + sc.optJSONObject(i).optString("name"), i == active());
       if (i == active()) t.setBackground(a.round(0xE6FF2D2D, 8));
       else t.setBackground(a.round(0xB31F2736, 8));
       t.setOnClickListener(v -> setActive(ix));
@@ -757,6 +816,16 @@ public class LiveStudio {
       sr.addView(c, i == 0 ? new LinearLayout.LayoutParams(-2, -2) : lpLeft());
     }
     HorizontalScrollView shs = new HorizontalScrollView(a); shs.setHorizontalScrollBarEnabled(false); shs.addView(sr); box.addView(shs);
+
+    // microfone do celular nesta cena
+    boolean micScene = s.optBoolean("mic", true);
+    TextView mc = a.chip(micScene ? "🎙 Microfone do celular: LIGADO" : "🔇 Microfone do celular: DESLIGADO", micScene);
+    if (!micScene) mc.setBackground(a.round(0xFF5A1A1F, 8));
+    mc.setOnClickListener(x -> { put(s, "mic", !s.optBoolean("mic", true)); save(); apply(); build(section); });
+    LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(-2, -2); mlp.topMargin = a.dp(8);
+    box.addView(mc, mlp);
+    TextView mh = a.text("Vale para a live e a gravação enquanto esta cena estiver no ar.", 10, MainActivity.DIM);
+    mh.setPadding(0, a.dp(2), 0, 0); box.addView(mh);
 
     if (SRC_USB.equals(cur)) {
       String ext = findUsbCam();
@@ -1085,11 +1154,14 @@ public class LiveStudio {
       v.addView(seek(10, 100, (int) Math.round(l.optDouble("scale", 45)), x -> { put(l, "scale", x); put(l, "fit", "win"); live.run(); }));
       Switch loop = sw("Repetir sem parar", l.optBoolean("loop", true), on -> { put(l, "loop", on); live.run(); });
       v.addView(loop);
-      Switch snd = sw("Som do vídeo no alto-falante", l.optBoolean("sound", false), on -> { put(l, "sound", on); live.run(); });
-      v.addView(snd);
+      v.addView(label("Som do vídeo"));
+      String sm = soundMode(l);
+      String[] sv = {"live", "speaker", "off"};
+      int si = "speaker".equals(sm) ? 1 : "off".equals(sm) ? 2 : 0;
+      v.addView(chipGroup(new String[]{"🔊 Direto na live", "Alto-falante", "Mudo"}, si, i -> { put(l, "snd", sv[i]); l.remove("sound"); live.run(); }, null));
       v.addView(label("Volume"));
       v.addView(seek(0, 100, l.optInt("vol", 80), x -> { put(l, "vol", x); live.run(); }));
-      TextView note = a.text("O vídeo entra na imagem da live. O som dele sai pelo alto-falante e chega na live pelo microfone; para som limpo, deixe o celular perto da caixa de som ou use o vídeo sem som.", 10, MainActivity.DIM);
+      TextView note = a.text("Direto na live: o som do vídeo entra limpo na transmissão e na gravação (não sai no alto-falante). Desligue o microfone do celular nesta cena para não misturar com o som do ambiente.", 10, MainActivity.DIM);
       note.setPadding(0, a.dp(6), 0, a.dp(6)); v.addView(note);
       LinearLayout br = new LinearLayout(a);
       TextView swap = a.chip("Trocar vídeo", false);
@@ -1099,7 +1171,10 @@ public class LiveStudio {
       ce.setOnClickListener(x -> { put(l, "fx", 0.5); put(l, "fy", 0.5); live.run(); });
       br.addView(ce, lpLeft());
       TextView rs = a.chip("⟲ Do começo", false);
-      rs.setOnClickListener(x -> { try { if (player != null) player.seekTo(0); } catch (Throwable ignored) { } });
+      rs.setOnClickListener(x -> {
+        try { if (player != null) { player.seekTo(0); player.start(); } } catch (Throwable ignored) { }
+        if (vidToLive) startVideoAudio(vaudio != null ? vaudio.volume : 1f);
+      });
       br.addView(rs, lpLeft());
       v.addView(br);
     } else if (isImg(l)) {
@@ -1397,16 +1472,17 @@ public class LiveStudio {
         l = activeVideo(scene());
         if (l == null) {
           l = new JSONObject().put("t", "vid").put("fit", "full").put("scale", 45).put("fx", 0.5).put("fy", 0.5)
-              .put("loop", true).put("sound", false).put("vol", 80).put("on", true);
+              .put("loop", true).put("snd", "live").put("vol", 80).put("on", true);
           // o vídeo vai para o começo da lista (fica por trás dos textos)
           JSONArray nl = new JSONArray(); nl.put(l);
           for (int i = 0; i < ls.length(); i++) nl.put(ls.get(i));
           scene().put("layers", nl);
+          scene().put("mic", false);   // vídeo novo: microfone do celular desligado nesta cena (o som vem do vídeo)
         }
       }
       l.put("uri", u.toString()).put("vw", vw).put("vh", vh).put("thumb", thumb);
       save(); apply(); if (section != null) build(section);
-      a.toast("Vídeo adicionado à cena \"" + scene().optString("name") + "\"");
+      a.toast("Vídeo adicionado à cena \"" + scene().optString("name") + "\". O som dele vai direto para a live" + (scene().optBoolean("mic", true) ? "." : " e o microfone do celular foi desligado nesta cena."));
     } catch (Throwable e) {
       a.toast("Erro ao adicionar vídeo: " + e.getMessage());
     }
