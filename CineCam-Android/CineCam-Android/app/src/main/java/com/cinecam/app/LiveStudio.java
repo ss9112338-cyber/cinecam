@@ -541,7 +541,8 @@ public class LiveStudio {
     if (player != null) {
       try {
         player.setLooping(false);   // a repetição é feita à mão para o som da live recomeçar junto
-        float vol = "speaker".equals(snd) ? vv : 0f;
+        // na live o som vai direto pelo app; com o microfone da cena desligado ele também toca no alto-falante (para você ouvir, sem eco)
+        float vol = "speaker".equals(snd) || ("live".equals(snd) && !micOn) ? vv : 0f;
         player.setVolume(vol, vol);
       } catch (Throwable ignored) { }
     }
@@ -596,7 +597,7 @@ public class LiveStudio {
   /** Som do vídeo: "live" (direto na transmissão), "speaker" (alto-falante) ou "off". */
   static String soundMode(JSONObject l) {
     String s = l.optString("snd", "");
-    if (s.isEmpty()) s = l.optBoolean("sound", false) ? "speaker" : "off";
+    if (s.isEmpty()) s = "live";   // vídeos colocados antes da versão 2.2 também vão com som para a live
     return s;
   }
 
@@ -1161,7 +1162,7 @@ public class LiveStudio {
       v.addView(chipGroup(new String[]{"🔊 Direto na live", "Alto-falante", "Mudo"}, si, i -> { put(l, "snd", sv[i]); l.remove("sound"); live.run(); }, null));
       v.addView(label("Volume"));
       v.addView(seek(0, 100, l.optInt("vol", 80), x -> { put(l, "vol", x); live.run(); }));
-      TextView note = a.text("Direto na live: o som do vídeo entra limpo na transmissão e na gravação (não sai no alto-falante). Desligue o microfone do celular nesta cena para não misturar com o som do ambiente.", 10, MainActivity.DIM);
+      TextView note = a.text("Direto na live: o som do vídeo entra limpo na transmissão e na gravação. Com o microfone do celular desligado nesta cena, ele também toca no alto-falante para você ouvir (sem vazar para a live).", 10, MainActivity.DIM);
       note.setPadding(0, a.dp(6), 0, a.dp(6)); v.addView(note);
       LinearLayout br = new LinearLayout(a);
       TextView swap = a.chip("Trocar vídeo", false);
