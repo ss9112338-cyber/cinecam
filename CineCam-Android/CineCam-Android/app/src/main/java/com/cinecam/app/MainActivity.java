@@ -126,6 +126,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
   CineFilterRender baseFilter, lookFilter;
   OverlayFilterRender sceneFilter;
   final LiveStudio studio = new LiveStudio(this);
+  final QualityWatch quality = new QualityWatch(this);
   final HdmiOut hdmi = new HdmiOut(this);
   AssistFilterRender assist;
   final Handler ui = new Handler(Looper.getMainLooper());
@@ -413,6 +414,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
     readCharacteristics();
     if (zoomRange != null && zoom > 1f) { try { cam.setZoom(zoom); } catch (Throwable ignored) { } }
     startHistogram();
+    quality.start();
     applyManual();
     ui.postDelayed(this::apply180, 1500);
     updateParams();
@@ -760,6 +762,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
   void measureAudio(byte[] pcm) { measureAudio(pcm, pcm.length, 0f); }
 
   void measureAudio(byte[] pcm, int len, float gainDb) {
+    try { quality.audio(pcm, len, gainDb); } catch (Throwable ignored) { }
     long now = SystemClock.uptimeMillis();
     if (now - lastMeter < 45) return;
     lastMeter = now;
@@ -837,6 +840,15 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
     super.onActivityResult(req, result, data);
     if (req == LiveStudio.REQ_IMG) {
       if (result == RESULT_OK && data != null && data.getData() != null) studio.onImagePicked(data.getData());
+      return;
+    }
+    if (req == LiveStudio.REQ_VID) {
+      if (result == RESULT_OK && data != null && data.getData() != null) studio.onVideoPicked(data.getData());
+      return;
+    }
+    if (req == LiveStudio.REQ_FONT) {
+      if (result == RESULT_OK && data != null && data.getData() != null) studio.onFontPicked(data.getData());
+      else studio.reopenEditor();
       return;
     }
     if (req != REQ_LUT || result != RESULT_OK || data == null) return;
@@ -1179,6 +1191,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
     pageCamera.addView(overlay, new FrameLayout.LayoutParams(-1, -1));
     FrameLayout.LayoutParams sbl = new FrameLayout.LayoutParams(-1, -2, Gravity.TOP); sbl.topMargin = dp(126);
     pageCamera.addView(studio.buildBar(), sbl);
+    pageCamera.addView(quality.buildBanner());   // avisos de foco/ruído: só na tela, nunca na live
     surface.setOnTouchListener(this::onPreviewTouch);
 
     LinearLayout top = vbox();
