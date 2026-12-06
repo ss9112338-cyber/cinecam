@@ -128,6 +128,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
   final LiveStudio studio = new LiveStudio(this);
   final QualityWatch quality = new QualityWatch(this);
   final HdmiOut hdmi = new HdmiOut(this);
+  final FaceTrack face = new FaceTrack(this);
   AssistFilterRender assist;
   final Handler ui = new Handler(Looper.getMainLooper());
   boolean surfaceReady = false;
@@ -192,7 +193,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
   Views.MeterView meter;
   TextView tFormat, tTime, tLive, tStatus;
   LinearLayout paramRow;
-  Views.IconView iFocus, iLut, iLens, iEv, iAe, iGuides, iTorch;
+  Views.IconView iFocus, iLut, iLens, iEv, iAe, iGuides, iTorch, iFace;
   TextView bRec;
   String openPanel = null;
   int page = 0;
@@ -290,6 +291,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
         lastResultMs = SystemClock.uptimeMillis();
         Integer aem = request.get(CaptureRequest.CONTROL_AE_MODE);
         if (e != null && s != null && (aem == null || aem != CaptureRequest.CONTROL_AE_MODE_OFF)) { refExp = e; refIso = s; }
+        face.onResult(result);
         return Unit.INSTANCE;
       });
     } catch (Throwable ignored) { }
@@ -309,7 +311,57 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
     // na live vale a "Resolução da live" (padrão 1080p Full HD; 1440p e 4K para YouTube)
     if (liveForceH264 || isLive()) h = pi("liveres", 1080);
     int w = h == 720 ? 1280 : h == 1440 ? 2560 : h == 2160 ? 3840 : 1920;
+    // lente que não entrega essa resolução (ex.: frontal sem 4K): usa a maior 16:9 que ela entrega, sem esticar
+    if (camSize != null && camSize[1] < h) return camSize.clone();
     return new int[]{w, h};
+  }
+
+  /** Resolução forçada para a lente atual (null = a escolhida em Configurações). */
+  int[] camSize = null;
+  int sizeFixes = 0;
+
+  /**
+   * Corrige imagem esticada: se a lente aberta (ex.: câmera frontal) não entrega exatamente a resolução do vídeo,
+   * a câmera manda 4:3 e a imagem é esticada para 16:9. Aqui o app escolhe a maior resolução 16:9 que essa lente
+   * entrega de verdade e reabre a câmera nela. Ao voltar para a traseira, volta a resolução normal (ex.: 4K).
+   */
+  void checkCameraSize() {
+    if (cam == null || stream == null) return;
+    try {
+      String id = String.valueOf(cam.getCurrentCameraId());
+      CameraManager m = (CameraManager) getSystemService(Context.CAMERA_SERVICE);
+      android.hardware.camera2.params.StreamConfigurationMap map =
+          m.getCameraCharacteristics(id).get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+      if (map == null) return;
+      Size[] outs = map.getOutputSizes(android.graphics.SurfaceTexture.class);
+      if (outs == null || outs.length == 0) return;
+      int[] saved = camSize; camSize = null;
+      int[] want = size(); camSize = saved;               // resolução normal, sem correção
+      int[] best = null; boolean exact = false;
+      for (Size o : outs) {
+        int w = Math.max(o.getWidth(), o.getHeight()), h = Math.min(o.getWidth(), o.getHeight());
+        if (w == want[0] && h == want[1]) exact = true;     // a lente entrega exatamente: não precisa corrigir
+        if (w * 9 != h * 16 || h > want[1] || h < 480 || (w & 1) == 1 || (h & 1) == 1) continue;
+        if (best == null || h > best[1]) best = new int[]{w, h};
+      }
+      int[] next = exact ? null : best;
+      if (java.util.Arrays.equals(next, camSize)) return;  // já está certo
+      if (stream.isRecording() || isLive()) {
+        if (next != null) toast("Esta câmera não entrega " + want[1] + "p e a imagem pode esticar. Troque de câmera antes de gravar/entrar ao vivo.");
+        return;
+      }
+      if (++sizeFixes > 3) return;                        // segurança: nunca fica reiniciando sem parar
+      camSize = next;
+      if (next != null) toast("Esta câmera não entrega " + (want[1] == 2160 ? "4K" : want[1] + "p") + " para outros apps: usando "
+          + (next[1] == 2160 ? "4K" : next[1] + "p") + " sem esticar.");
+      final String keep = id;
+      restartCamera();
+      // depois de reiniciar, reabre a mesma lente (frontal) já na resolução certa
+      ui.postDelayed(() -> {
+        try { if (!keep.equals(String.valueOf(cam.getCurrentCameraId()))) cam.openCameraId(keep); } catch (Throwable ignored) { }
+      }, 600);
+      ui.postDelayed(() -> sizeFixes = 0, 6000);
+    } catch (Throwable ignored) { }
   }
 
   void prepare() {
@@ -412,6 +464,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
 
   void afterCameraOpen() {
     readCharacteristics();
+    updateTop();
+    ui.postDelayed(this::checkCameraSize, 300);
     if (zoomRange != null && zoom > 1f) { try { cam.setZoom(zoom); } catch (Throwable ignored) { } }
     startHistogram();
     quality.start();
@@ -445,6 +499,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
       Range<Integer>[] fr = c.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
       fpsRanges = fr == null ? new ArrayList<>() : Arrays.asList(fr);
       int[] caps = c.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES);
+      face.readCaps(c);
       manualSensor = false;
       if (caps != null) for (int x : caps) if (x == CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR) manualSensor = true;
       buildLensList(m);
@@ -510,6 +565,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
     final boolean lockAe = aeLock, lockAwb = awbLock || (recording && pb("wblock", true));
     final int nr = pi("nr", 2), edge = pi("edge", 1), stab = pi("stab", 2), flick = pi("flicker", 0);
     final boolean dist = pb("distort", true);
+    final int faceDetect = face.requestMode();
     Range<Integer> fixed = null;
     for (Range<Integer> r : fpsRanges) if (r.getUpper() == f && (fixed == null || r.getLower() > fixed.getLower())) fixed = r;
     final Range<Integer> fpsRange = fixed;
@@ -570,6 +626,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
         bld.set(CaptureRequest.CONTROL_AE_ANTIBANDING_MODE, flick == 1 ? CaptureRequest.CONTROL_AE_ANTIBANDING_MODE_50HZ
             : flick == 2 ? CaptureRequest.CONTROL_AE_ANTIBANDING_MODE_60HZ
             : flick == 3 ? CaptureRequest.CONTROL_AE_ANTIBANDING_MODE_OFF : CaptureRequest.CONTROL_AE_ANTIBANDING_MODE_AUTO);
+        // detector de rosto do próprio celular (só fica ligado com o rastreamento ativo)
+        bld.set(CaptureRequest.STATISTICS_FACE_DETECT_MODE, faceDetect);
         return Unit.INSTANCE;
       });
     } catch (Throwable ex) {
@@ -1021,6 +1079,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
 
   @Override
   public boolean onKeyDown(int keyCode, KeyEvent event) {
+    // Volume − como comando do rastreamento de rosto (opcional, em Configurações)
+    if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN && pb("volface", false) && page == 0) {
+      if (event.getRepeatCount() == 0) face.toggle();
+      return true;
+    }
     if ((keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) && pb("volrec", true) && page == 0) {
       if (event.getRepeatCount() == 0) toggleRec();
       return true;
@@ -1212,6 +1275,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
     tLive = text("AO VIVO", 12, Color.WHITE); tLive.setTypeface(Typeface.DEFAULT_BOLD);
     tLive.setBackground(round(REC, 6)); tLive.setPadding(dp(8), dp(3), dp(8), dp(3)); tLive.setVisibility(View.GONE);
     r1.addView(tLive);
+    // rastreamento de rosto: toque liga/desliga, segurar abre as opções
+    iFace = new Views.IconView(this, Views.IconView.FACE);
+    iFace.setOnClickListener(v -> face.toggle());
+    iFace.setOnLongClickListener(v -> { faceOptions(); return true; });
+    r1.addView(iFace, new LinearLayout.LayoutParams(dp(40), dp(40)));
     iTorch = new Views.IconView(this, Views.IconView.TORCH);
     iTorch.setOnClickListener(v -> toggleTorch());
     r1.addView(iTorch, new LinearLayout.LayoutParams(dp(40), dp(40)));
@@ -1396,6 +1464,30 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
     return true;
   }
 
+  void updateFaceIcon() {
+    if (iFace != null) { iFace.setActive(face.on); iFace.setBadge(face.on ? "A" : null); }
+  }
+
+  /** Segurar o botão de rosto: escolher enquadramento e velocidade sem sair da câmera. */
+  void faceOptions() {
+    String[] items = new String[FaceTrack.FRAME_NAMES.length + FaceTrack.SPEED_NAMES.length];
+    for (int i = 0; i < FaceTrack.FRAME_NAMES.length; i++)
+      items[i] = (face.frame() == i ? "● " : "○ ") + "Enquadrar: " + FaceTrack.FRAME_NAMES[i];
+    int sp0 = Math.max(0, Math.min(2, pi("ftspeed", 1)));
+    for (int i = 0; i < FaceTrack.SPEED_NAMES.length; i++)
+      items[FaceTrack.FRAME_NAMES.length + i] = (sp0 == i ? "● " : "○ ") + "Velocidade: " + FaceTrack.SPEED_NAMES[i];
+    new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+        .setTitle("Rastreamento de rosto")
+        .setItems(items, (d, w) -> {
+          if (w < FaceTrack.FRAME_NAMES.length) put("ftframe", w);
+          else put("ftspeed", w - FaceTrack.FRAME_NAMES.length);
+          if (!face.on) face.start();
+        })
+        .setPositiveButton(face.on ? "Desligar" : "Ligar", (d, w) -> face.toggle())
+        .setNegativeButton("Fechar", null)
+        .show();
+  }
+
   void toggleTorch() {
     if (cam == null) return;
     try { if (torch) cam.disableLantern(); else cam.enableLantern(); torch = !torch; } catch (Throwable e) { toast("Sem lanterna nesta câmera."); }
@@ -1477,6 +1569,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
   void updateTop() {
     if (tFormat == null) return;
     int r = res();
+    if (camSize != null && !isLive()) r = camSize[1];
     tFormat.setText((r == 2160 ? "4K" : r == 720 ? "HD" : "FHD") + "\n" + (vert() ? "9:16" : "16:9"));
   }
 
@@ -1731,7 +1824,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
       for (float z : new float[]{1f, 2f, 3f, 5f, 10f, 20f}) if (z >= zmin && z <= zmax) { labs.add((int) z + "x"); vals.add((double) z); }
       double[] vv = new double[vals.size()]; for (int i = 0; i < vv.length; i++) vv[i] = vals.get(i);
       box = rulerPanel(zmin > 0, zmin, zmax, zoom, false, v -> String.format(Locale.US, "%.1fx", v).replace('.', ','), labs.toArray(new String[0]), vv,
-          v -> { zoom = (float) v; try { cam.setZoom(zoom); } catch (Throwable ignored) { } });
+          v -> { face.stop(true); zoom = (float) v; try { cam.setZoom(zoom); } catch (Throwable ignored) { } });
     } else {
       box = vbox(); box.setPadding(0, dp(10), 0, 0);
     }
@@ -1744,6 +1837,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
         if (z <= 0 || z > zmax + 0.01f) continue;
         String lab = (focalEq > 0 ? Math.round(focalEq * z) + "mm  " : "") + String.format(Locale.US, "%.1fx", z).replace(".0x", "x").replace('.', ',');
         addPreset(row, lab, Math.abs(zoom - z) < 0.06f, () -> {
+          face.stop(true);
           zoom = z;
           try { cam.setZoom(z); } catch (Throwable ignored) { }
           updateParams(); showPanel("lens");
@@ -2279,6 +2373,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
       {"t", "tl", "Gravação de time-lapse", false, false},
       {"c", "tli", "Time-lapse: captar 1 quadro a cada", new Integer[]{0, 1, 2, 3, 4, 5, 6}, new String[]{"0,5 s", "1 s", "2 s", "5 s", "10 s", "30 s", "1 min"}, 1, false},
       {"t", "volrec", "Usar botão de volume para gravar", true, false},
+      {"Rastreamento de rosto", null},
+      {"c", "ftframe", "Enquadramento", new Integer[]{0, 1, 2, 3}, FaceTrack.FRAME_NAMES, 1, false},
+      {"c", "ftspeed", "Velocidade do zoom", new Integer[]{0, 1, 2}, FaceTrack.SPEED_NAMES, 1, false},
+      {"c", "ftmax", "Zoom máximo do rastreamento", new Integer[]{2, 3, 4, 6, 10}, new String[]{"2x", "3x", "4x", "6x", "10x"}, 4, false},
+      {"t", "volface", "Volume − liga/desliga o rastreamento (Volume + continua gravando)", false, false},
       {"t", "dim", "Deslizar na tela reduz o brilho ao gravar", true, false},
       {"t", "wblock", "Travar balanço de branco ao gravar", true, false},
       {"c", "tcmode", "Exibição do código de tempo", new String[]{"rec", "clock"}, new String[]{"Tempo de gravação", "Hora do dia"}, "rec", false},
